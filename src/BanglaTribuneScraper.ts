@@ -1,4 +1,4 @@
-import type { ScrapeOptions, ImageRecord } from '../types';
+import type { ScrapeOptions, ImageRecord } from './types';
 import { BaseScraper } from './BaseScraper';
 
 /**

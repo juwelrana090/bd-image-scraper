@@ -1,25 +1,25 @@
-import type { ScrapeOptions, ImageRecord } from '../types';
+import type { ScrapeOptions, ImageRecord } from './types';
 import { BaseScraper } from './BaseScraper';
 
 /**
- * Scraper for Prothom Alo (প্রথম আলো) — https://www.prothomalo.com
- * CDN: assets.prothomalo.com (Cloudinary-style transform URLs)
+ * Scraper for The Daily Star — https://www.thedailystar.net
+ * CDN: tds-images.thedailystar.net (Drupal image styles)
  */
-export class ProthomAloScraper extends BaseScraper {
+export class DailyStarScraper extends BaseScraper {
   private readonly _categories: Record<string, string> = {
     bangladesh:    '/bangladesh',
-    politics:      '/politics',
     sports:        '/sports',
-    entertainment: '/entertainment',
-    technology:    '/technology',
-    international: '/international',
-    economy:       '/economy',
-    education:     '/education',
+    entertainment: '/arts-entertainment',
+    business:      '/business',
+    world:         '/world',
+    health:        '/health',
+    technology:    '/news/tech-startup',
+    youth:         '/youth',
     opinion:       '/opinion',
   };
 
   constructor() {
-    super({ name: 'Prothom Alo', baseUrl: 'https://www.prothomalo.com' });
+    super({ name: 'The Daily Star', baseUrl: 'https://www.thedailystar.net' });
   }
 
   get categories(): Record<string, string> {
@@ -35,14 +35,14 @@ export class ProthomAloScraper extends BaseScraper {
     const seen   = new Set<string>();
 
     const selectors = [
+      'img[src*="tds-images"]',
+      'img[data-src*="tds-images"]',
+      'img[src*="thedailystar"]',
+      '.thumbnail img',
       'figure img',
-      'picture img',
-      'img[src*="prothomalo"]',
-      'img[data-src*="prothomalo"]',
-      'img[src*="assets."]',
-      'img[data-src*="assets."]',
       'article img',
-      '.card img',
+      '.field-items img',
+      '.views-row img',
     ];
 
     outer:
@@ -55,31 +55,31 @@ export class ProthomAloScraper extends BaseScraper {
         const candidates = [
           $el.attr('src'),
           $el.attr('data-src'),
-          $el.attr('data-lazy-src'),
-          $el.attr('data-original'),
+          $el.attr('data-lazy'),
         ];
 
         for (const raw of candidates) {
           const url = this.resolveUrl(raw);
           if (!this.isValidImageUrl(url) || seen.has(url)) continue;
 
-          // Request higher resolution from Cloudinary-style transform URLs
-          const highRes = url
-            .replace(/[?&]w=\d+(&|$)/, '$1')
-            .replace(/,w_\d+/, ',w_1024')
-            .replace(/fit_cover/, 'fit_max');
+          // Drupal image styles: prefer 'large' over 'thumbnail' / 'small'
+          const finalUrl = url.replace(
+            /\/styles\/(thumbnail|small|medium)\d*\//,
+            '/styles/large/',
+          );
 
           seen.add(url);
           images.push({
-            url:       highRes,
+            url:       finalUrl,
             alt:       $el.attr('alt') ?? '',
-            title:     $el.closest('article, .card, li').find('h2,h3,h4').first().text().trim(),
+            title:     $el.closest('article,.views-row,.node,.card')
+                         .find('h2,h3,.node-title,.title').first().text().trim(),
             source:    this.name,
             category,
             pageUrl,
             scrapedAt: new Date().toISOString(),
           });
-          break; // one valid URL per <img> element is enough
+          break;
         }
       }
     }

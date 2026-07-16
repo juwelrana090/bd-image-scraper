@@ -1,25 +1,24 @@
-import type { ScrapeOptions, ImageRecord } from '../types';
+import type { ScrapeOptions, ImageRecord } from './types';
 import { BaseScraper } from './BaseScraper';
 
 /**
- * Scraper for The Daily Star — https://www.thedailystar.net
- * CDN: tds-images.thedailystar.net (Drupal image styles)
+ * Scraper for Jugantor (যুগান্তর) — https://www.jugantor.com
+ * One of the highest-circulation Bengali dailies.
  */
-export class DailyStarScraper extends BaseScraper {
+export class JugantorScraper extends BaseScraper {
   private readonly _categories: Record<string, string> = {
-    bangladesh:    '/bangladesh',
+    bangladesh:    '/country-news',
+    politics:      '/politics',
     sports:        '/sports',
-    entertainment: '/arts-entertainment',
-    business:      '/business',
-    world:         '/world',
-    health:        '/health',
-    technology:    '/news/tech-startup',
-    youth:         '/youth',
-    opinion:       '/opinion',
+    entertainment: '/entertainment',
+    economy:       '/economics',
+    technology:    '/it',
+    international: '/international',
+    islam:         '/islam-life',
   };
 
   constructor() {
-    super({ name: 'The Daily Star', baseUrl: 'https://www.thedailystar.net' });
+    super({ name: 'Jugantor', baseUrl: 'https://www.jugantor.com' });
   }
 
   get categories(): Record<string, string> {
@@ -35,14 +34,13 @@ export class DailyStarScraper extends BaseScraper {
     const seen   = new Set<string>();
 
     const selectors = [
-      'img[src*="tds-images"]',
-      'img[data-src*="tds-images"]',
-      'img[src*="thedailystar"]',
-      '.thumbnail img',
       'figure img',
+      'picture img',
       'article img',
-      '.field-items img',
-      '.views-row img',
+      'img[src*="jugantor"]',
+      'img[data-src*="jugantor"]',
+      '.thumb img',
+      '.news-thumb img',
     ];
 
     outer:
@@ -56,24 +54,19 @@ export class DailyStarScraper extends BaseScraper {
           $el.attr('src'),
           $el.attr('data-src'),
           $el.attr('data-lazy'),
+          $el.attr('data-original'),
         ];
 
         for (const raw of candidates) {
           const url = this.resolveUrl(raw);
           if (!this.isValidImageUrl(url) || seen.has(url)) continue;
 
-          // Drupal image styles: prefer 'large' over 'thumbnail' / 'small'
-          const finalUrl = url.replace(
-            /\/styles\/(thumbnail|small|medium)\d*\//,
-            '/styles/large/',
-          );
-
           seen.add(url);
           images.push({
-            url:       finalUrl,
+            url,
             alt:       $el.attr('alt') ?? '',
-            title:     $el.closest('article,.views-row,.node,.card')
-                         .find('h2,h3,.node-title,.title').first().text().trim(),
+            title:     $el.closest('article,.card,.news-item')
+                         .find('h2,h3,h4,.title').first().text().trim(),
             source:    this.name,
             category,
             pageUrl,

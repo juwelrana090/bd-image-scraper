@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>🇧🇩 BD Image Scraper</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.3/dist/cdn.min.js"></script>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface2: #21262d;
+      --border: #30363d;
+      --green: #006A4E;
+      --green-lit: #00a878;
+      --red: #F42A41;
+      --text: #c9d1d9;
+      --muted: #8b949e;
+      --success: #3fb950;
+      --warning: #d29922;
+      --error: #f85149;
+      --info: #58a6ff;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+
+    .app {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Navigation */
+    .nav {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 1.5rem;
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 100;
+    }
+
+    .nav h1 {
+      font-size: 1.25rem;
+      font-weight: 600;
+    }
+
+    .status-badge {
+      padding: 0.25rem 0.75rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+
+    .status-live {
+      background: var(--success);
+      color: white;
+    }
+
+    .status-idle {
+      background: var(--surface2);
+      color: var(--muted);
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 280px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 1.5rem;
+      position: fixed;
+      left: 0;
+      top: 60px;
+      bottom: 0;
+      overflow-y: auto;
+    }
+
+    .sidebar-section {
+      margin-bottom: 1.5rem;
+    }
+
+    .sidebar-label {
+      font-size: 0.875rem;
+      font-weight: 600;
+      margin-bottom: 0.75rem;
+      color: var(--muted);
+    }
+
+    .source-item {
+      display: flex;
+      align-items: center;
+      padding: 0.5rem;
+      margin-bottom: 0.25rem;
+      border-radius: 0.375rem;
+      cursor: pointer;
+      border-left: 3px solid transparent;
+    }
+
+    .source-item:hover {
+      background: var(--surface2);
+      border-left-color: var(--green);
+    }
+
+    .source-item.key-missing {
+      opacity: 0.5;
+    }
+
+    .source-item input[type="checkbox"] {
+      margin-right: 0.75rem;
+    }
+
+    .source-name {
+      flex: 1;
+      font-size: 0.875rem;
+    }
+
+    .source-badge {
+      font-size: 0.625rem;
+      padding: 0.125rem 0.375rem;
+      border-radius: 9999px;
+      background: var(--surface2);
+      color: var(--muted);
+    }
+
+    .source-badge.key-ok {
+      background: var(--success);
+      color: white;
+    }
+
+    .source-badge.key-bad {
+      background: var(--error);
+      color: white;
+    }
+
+    select, input[type="number"], input[type="text"] {
+      width: 100%;
+      padding: 0.5rem 0.75rem;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 0.375rem;
+      color: var(--text);
+      font-size: 0.875rem;
+      margin-bottom: 0.5rem;
+    }
+
+    select:focus, input:focus {
+      outline: none;
+      border-color: var(--green);
+    }
+
+    .btn {
+      width: 100%;
+      padding: 0.75rem 1rem;
+      border: none;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .btn-start {
+      background: var(--green);
+      color: white;
+    }
+
+    .btn-start:hover:not(:disabled) {
+      background: var(--green-lit);
+    }
+
+    .btn-start:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-stop {
+      background: transparent;
+      border: 1px solid var(--error);
+      color: var(--error);
+    }
+
+    .btn-stop:hover {
+      background: var(--error);
+      color: white;
+    }
+
+    /* Main Content */
+    .main {
+      flex: 1;
+      margin-left: 280px;
+      margin-top: 60px;
+      padding: 1.5rem;
+      overflow-y: auto;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 1.5rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.5rem;
+    }
+
+    .tab {
+      padding: 0.5rem 1rem;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+      transition: all 0.2s;
+    }
+
+    .tab:hover {
+      color: var(--text);
+    }
+
+    .tab.active {
+      background: var(--surface2);
+      color: var(--text);
+    }
+
+    /* Stats Cards */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1rem;
+      text-align: center;
+    }
+
+    .stat-value {
+      font-size: 1.5rem;
+      font-weight: 600;
+      margin-bottom: 0.25rem;
+    }
+
+    .stat-label {
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .stat-downloaded .stat-value {
+      color: var(--success);
+    }
+
+    .stat-failed .stat-value {
+      color: var(--error);
+    }
+
+    .stat-total .stat-value {
+      color: var(--info);
+    }
+
+    /* Progress Bar */
+    .progress-section {
+      margin-bottom: 1.5rem;
+    }
+
+    .progress-bar {
+      height: 8px;
+      background: var(--surface2);
+      border-radius: 9999px;
+      overflow: hidden;
+      margin-bottom: 0.5rem;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--green);
+      transition: width 0.3s ease;
+    }
+
+    .progress-text {
+      font-size: 0.875rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Image Grid */
+    .image-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .img-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      overflow: hidden;
+      animation: fadeInUp 0.3s ease;
+    }
+
+    @keyframes fadeInUp {
+      from {
+        opacity: 0;
+        transform: translateY(10px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .img-card img {
+      width: 100%;
+      height: 150px;
+      object-fit: cover;
+    }
+
+    .img-meta {
+      padding: 0.75rem;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.125rem 0.375rem;
+      border-radius: 9999px;
+      font-size: 0.625rem;
+      background: var(--surface2);
+      color: var(--muted);
+      margin-right: 0.25rem;
+    }
+
+    .img-title {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 0.5rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Activity Log */
+    .log-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1rem;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+
+    .log-entry {
+      font-size: 0.75rem;
+      padding: 0.25rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .log-entry:last-child {
+      border-bottom: none;
+    }
+
+    .log-time {
+      color: var(--muted);
+      margin-right: 0.5rem;
+    }
+
+    .log-info { color: var(--info); }
+    .log-success { color: var(--success); }
+    .log-warn { color: var(--warning); }
+    .log-error { color: var(--error); }
+
+    /* Gallery */
+    .gallery-controls {
+      display: flex;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+      align-items: center;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 3rem;
+      color: var(--muted);
+    }
+
+    /* Responsive */
+    @media (max-width: 768px) {
+      .sidebar {
+        width: 100%;
+        height: auto;
+        position: relative;
+        top: 0;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .main {
+        margin-left: 0;
+        margin-top: 0;
+      }
+
+      .stats-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
+      .image-grid {
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      }
+    }
+  </style>
+</head>
+<body>
+  <div x-data="appData()" class="app">
+    <!-- Navigation -->
+    <nav class="nav">
+      <h1>🇧🇩 BD Image Scraper</h1>
+      <span class="status-badge" :class="running ? 'status-live' : 'status-idle'" x-text="running ? '● LIVE' : '● IDLE'"></span>
+    </nav>
+
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-label">Sources</div>
+        <template x-for="source in sources" :key="source.key">
+          <label class="source-item" :class="{ 'key-missing': source.requiresKey && !source.keyConfigured }">
+            <input type="checkbox" :value="source.key" x-model="selectedSources">
+            <span class="source-name" x-text="source.name"></span>
+            <span class="source-badge" x-show="!source.requiresKey">free</span>
+            <span class="source-badge key-ok" x-show="source.requiresKey && source.keyConfigured">key ✓</span>
+            <span class="source-badge key-bad" x-show="source.requiresKey && !source.keyConfigured">no key</span>
+          </label>
+        </template>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">Category</div>
+        <select x-model="category">
+          <template x-for="cat in allCategoryKeys" :key="cat">
+            <option :value="cat" x-text="cat"></option>
+          </template>
+        </select>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">Limit per source</div>
+        <input type="number" x-model="limit" min="1" max="1000">
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">Output directory</div>
+        <input type="text" x-model="outputDir">
+      </div>
+
+      <div class="sidebar-section">
+        <button class="btn btn-start" @click="startScrape" :disabled="running" x-show="!running">
+          ▶ Start Scraping
+        </button>
+        <button class="btn btn-stop" @click="stopScrape" x-show="running">
+          ■ Stop Scraping
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <!-- Tabs -->
+      <div class="tabs">
+        <button class="tab" :class="{ active: activeTab === 'scrape' }" @click="activeTab = 'scrape'">
+          ⬇ Scrape Progress
+        </button>
+        <button class="tab" :class="{ active: activeTab === 'gallery' }" @click="activeTab = 'gallery'; loadGallery()">
+          🖼 Gallery
+        </button>
+      </div>
+
+      <!-- Scrape Tab -->
+      <div x-show="activeTab === 'scrape'">
+        <!-- Stats Cards -->
+        <div class="stats-grid">
+          <div class="stat-card stat-downloaded">
+            <div class="stat-value" x-text="stats.downloaded"></div>
+            <div class="stat-label">Downloaded</div>
+          </div>
+          <div class="stat-card stat-failed">
+            <div class="stat-value" x-text="stats.failed"></div>
+            <div class="stat-label">Failed</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" x-text="stats.skipped"></div>
+            <div class="stat-label">Skipped</div>
+          </div>
+          <div class="stat-card stat-total">
+            <div class="stat-value" x-text="stats.total"></div>
+            <div class="stat-label">Total</div>
+          </div>
+        </div>
+
+        <!-- Progress Bar -->
+        <div class="progress-section" x-show="running || stats.total > 0">
+          <div class="progress-bar">
+            <div class="progress-fill" :style="'width: ' + progress + '%'"></div>
+          </div>
+          <div class="progress-text" x-text="currentSource || 'Complete!'"></div>
+        </div>
+
+        <!-- Live Images -->
+        <div class="image-grid">
+          <template x-for="img in liveImages.slice(0, 20)" :key="img.url">
+            <div class="img-card">
+              <img :src="img.localPath" loading="lazy" @error="$el.src = 'data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'200\' height=\'150\'%3E%3Crect fill=\'%2321262d\' width=\'200\' height=\'150\'/%3E%3Ctext fill=\'%238b949e\' x=\'50%25\' y=\'50%25\' text-anchor=\'middle\' dy=\'.3em\'%3EError%3C/text%3E%3C/svg%3E'">
+              <div class="img-meta">
+                <span class="badge source" x-text="img.source"></span>
+                <span class="badge category" x-text="img.category"></span>
+                <div class="img-title" x-text="img.title"></div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- Activity Log -->
+        <div class="log-panel">
+          <template x-for="entry in log.slice(-20).reverse()" :key="entry.timestamp">
+            <div class="log-entry">
+              <span class="log-time" x-text="new Date(entry.timestamp).toLocaleTimeString()"></span>
+              <span :class="'log-' + entry.level" x-text="entry.message"></span>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <!-- Gallery Tab -->
+      <div x-show="activeTab === 'gallery'">
+        <div class="gallery-controls">
+          <select x-model="galleryFilter.source" @change="loadGallery()" style="width: auto;">
+            <option value="">All Sources</option>
+            <template x-for="source in sources" :key="source.key">
+              <option :value="source.key" x-text="source.name"></option>
+            </template>
+          </select>
+          <select x-model="galleryFilter.category" @change="loadGallery()" style="width: auto;">
+            <option value="">All Categories</option>
+            <template x-for="cat in galleryCategories" :key="cat">
+              <option :value="cat" x-text="cat"></option>
+            </template>
+          </select>
+          <button class="btn" style="width: auto;" @click="loadGallery()">Refresh</button>
+        </div>
+
+        <div class="image-grid">
+          <template x-for="img in galleryImages" :key="img.webPath">
+            <div class="img-card">
+              <img :src="img.webPath" loading="lazy" @click="window.open(img.webPath, '_blank')" style="cursor: pointer;">
+              <div class="img-meta">
+                <span class="badge source" x-text="img.source"></span>
+                <span class="badge category" x-text="img.category"></span>
+                <div class="img-title" x-text="img.filename"></div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div class="empty-state" x-show="galleryImages.length === 0">
+          No images yet. Run a scrape first.
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    function appData() {
+      return {
+        // Config
+        selectedSources: [],
+        category: 'people',
+        limit: 30,
+        outputDir: './output',
+
+        // Sources
+        sources: [],
+
+        // Job state
+        running: false,
+        stats: { downloaded: 0, failed: 0, skipped: 0, total: 0 },
+        currentSource: null,
+        progress: 0,
+        log: [],
+        liveImages: [],
+        duration: null,
+
+        // Gallery
+        activeTab: 'scrape',
+        galleryImages: [],
+        galleryFilter: { source: '', category: '' },
+        galleryCategories: [],
+
+        // SSE
+        evtSource: null,
+
+        async init() {
+          await this.loadSources();
+          this.connectSSE();
+          await this.loadGallery();
+        },
+
+        async loadSources() {
+          try {
+            const res = await fetch('/api/sources');
+            this.sources = await res.json();
+
+            // Auto-select all working sources
+            this.selectedSources = this.sources
+              .filter(s => !s.requiresKey || s.keyConfigured)
+              .map(s => s.key);
+          } catch (err) {
+            console.error('Failed to load sources:', err);
+          }
+        },
+
+        connectSSE() {
+          this.evtSource = new EventSource('/api/events');
+
+          this.evtSource.addEventListener('connected', (e) => {
+            const data = JSON.parse(e.data).state;
+            this.running = data.running;
+            this.stats = data.stats;
+            this.log = data.log;
+            this.liveImages = data.images;
+            this.currentSource = data.currentSource;
+          });
+
+          this.evtSource.addEventListener('start', (e) => {
+            const data = JSON.parse(e.data);
+            this.running = true;
+            this.log = [];
+            this.liveImages = [];
+            this.stats = { downloaded: 0, failed: 0, skipped: 0, total: 0 };
+          });
+
+          this.evtSource.addEventListener('source:start', (e) => {
+            const data = JSON.parse(e.data);
+            this.currentSource = data.source;
+          });
+
+          this.evtSource.addEventListener('stats', (e) => {
+            const data = JSON.parse(e.data);
+            this.stats = data.stats;
+            this.progress = this.stats.total > 0 ? (this.stats.downloaded / this.stats.total * 100) : 0;
+          });
+
+          this.evtSource.addEventListener('image', (e) => {
+            const data = JSON.parse(e.data);
+            this.liveImages.unshift(data.image);
+            if (this.liveImages.length > 100) this.liveImages.pop();
+          });
+
+          this.evtSource.addEventListener('log', (e) => {
+            const data = JSON.parse(e.data);
+            this.log.push(data);
+            if (this.log.length > 20) this.log.shift();
+          });
+
+          this.evtSource.addEventListener('complete', (e) => {
+            const data = JSON.parse(e.data);
+            this.running = false;
+            this.stats = data.stats;
+            this.duration = data.duration;
+            this.progress = 100;
+          });
+
+          this.evtSource.addEventListener('cancelled', (e) => {
+            this.running = false;
+            this.currentSource = null;
+          });
+        },
+
+        async startScrape() {
+          if (this.selectedSources.length === 0) {
+            alert('Please select at least one source');
+            return;
+          }
+
+          try {
+            const res = await fetch('/api/scrape', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                sources: this.selectedSources,
+                category: this.category,
+                limit: this.limit,
+                outputDir: this.outputDir,
+              }),
+            });
+
+            if (!res.ok) {
+              const data = await res.json();
+              alert(data.error || 'Failed to start scrape');
+            }
+          } catch (err) {
+            console.error('Failed to start scrape:', err);
+            alert('Failed to start scrape');
+          }
+        },
+
+        async stopScrape() {
+          try {
+            await fetch('/api/scrape', { method: 'DELETE' });
+          } catch (err) {
+            console.error('Failed to stop scrape:', err);
+          }
+        },
+
+        async loadGallery() {
+          try {
+            const params = new URLSearchParams();
+            if (this.galleryFilter.source) params.append('source', this.galleryFilter.source);
+            if (this.galleryFilter.category) params.append('category', this.galleryFilter.category);
+
+            const res = await fetch(`/api/gallery?${params}`);
+            const data = await res.json();
+            this.galleryImages = data.images;
+
+            // Extract unique categories
+            this.galleryCategories = [...new Set(data.images.map(img => img.category))];
+          } catch (err) {
+            console.error('Failed to load gallery:', err);
+          }
+        },
+
+        get allCategoryKeys() {
+          const cats = new Set();
+          this.sources.forEach(s => {
+            s.categories.forEach(c => cats.add(c));
+          });
+          return Array.from(cats).sort();
+        }
+      };
+    }
+  </script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 import axios, { AxiosInstance } from 'axios';
 import { load } from 'cheerio';
-import type { ScraperConfig, ScrapeOptions, ImageRecord } from '../types';
+import type { ScraperConfig, ScrapeOptions, ImageRecord } from './types';
 
 type CheerioRoot = ReturnType<typeof load>;
 

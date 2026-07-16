@@ -1,24 +1,25 @@
-import type { ScrapeOptions, ImageRecord } from '../types';
+import type { ScrapeOptions, ImageRecord } from './types';
 import { BaseScraper } from './BaseScraper';
 
 /**
- * Scraper for Jugantor (যুগান্তর) — https://www.jugantor.com
- * One of the highest-circulation Bengali dailies.
+ * Scraper for Prothom Alo (প্রথম আলো) — https://www.prothomalo.com
+ * CDN: assets.prothomalo.com (Cloudinary-style transform URLs)
  */
-export class JugantorScraper extends BaseScraper {
+export class ProthomAloScraper extends BaseScraper {
   private readonly _categories: Record<string, string> = {
-    bangladesh:    '/country-news',
+    bangladesh:    '/bangladesh',
     politics:      '/politics',
     sports:        '/sports',
     entertainment: '/entertainment',
-    economy:       '/economics',
-    technology:    '/it',
+    technology:    '/technology',
     international: '/international',
-    islam:         '/islam-life',
+    economy:       '/economy',
+    education:     '/education',
+    opinion:       '/opinion',
   };
 
   constructor() {
-    super({ name: 'Jugantor', baseUrl: 'https://www.jugantor.com' });
+    super({ name: 'Prothom Alo', baseUrl: 'https://www.prothomalo.com' });
   }
 
   get categories(): Record<string, string> {
@@ -36,11 +37,12 @@ export class JugantorScraper extends BaseScraper {
     const selectors = [
       'figure img',
       'picture img',
+      'img[src*="prothomalo"]',
+      'img[data-src*="prothomalo"]',
+      'img[src*="assets."]',
+      'img[data-src*="assets."]',
       'article img',
-      'img[src*="jugantor"]',
-      'img[data-src*="jugantor"]',
-      '.thumb img',
-      '.news-thumb img',
+      '.card img',
     ];
 
     outer:
@@ -53,7 +55,7 @@ export class JugantorScraper extends BaseScraper {
         const candidates = [
           $el.attr('src'),
           $el.attr('data-src'),
-          $el.attr('data-lazy'),
+          $el.attr('data-lazy-src'),
           $el.attr('data-original'),
         ];
 
@@ -61,18 +63,23 @@ export class JugantorScraper extends BaseScraper {
           const url = this.resolveUrl(raw);
           if (!this.isValidImageUrl(url) || seen.has(url)) continue;
 
+          // Request higher resolution from Cloudinary-style transform URLs
+          const highRes = url
+            .replace(/[?&]w=\d+(&|$)/, '$1')
+            .replace(/,w_\d+/, ',w_1024')
+            .replace(/fit_cover/, 'fit_max');
+
           seen.add(url);
           images.push({
-            url,
+            url:       highRes,
             alt:       $el.attr('alt') ?? '',
-            title:     $el.closest('article,.card,.news-item')
-                         .find('h2,h3,h4,.title').first().text().trim(),
+            title:     $el.closest('article, .card, li').find('h2,h3,h4').first().text().trim(),
             source:    this.name,
             category,
             pageUrl,
             scrapedAt: new Date().toISOString(),
           });
-          break;
+          break; // one valid URL per <img> element is enough
         }
       }
     }
