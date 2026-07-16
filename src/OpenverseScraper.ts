@@ -28,6 +28,8 @@ export class OpenverseScraper extends BaseScraper {
     traditional: "bangladesh traditional dress",
     workers: "bangladesh workers",
     portrait: "bangladesh portrait",
+    face: "bangladeshi person portrait face closeup",
+    headshot: "bangladesh headshot individual portrait",
     children: "bangladesh children",
   };
 

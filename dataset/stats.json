@@ -1,0 +1,11 @@
+{
+  "total": 17,
+  "load_error": 0,
+  "detect_error": 0,
+  "no_face": 3,
+  "images_with_faces": 14,
+  "filtered": 37,
+  "align_error": 0,
+  "blurry": 1,
+  "saved": 25
+}

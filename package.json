@@ -16,7 +16,10 @@
     "list": "npm run build && node dist/index.js list",
     "lint": "tsc --noEmit",
     "ui": "npm run build && node dist/server.js",
-    "ui:dev": "ts-node src/server.ts"
+    "ui:dev": "ts-node src/server.ts",
+    "dataset": "npm run build && node dist/index.js dataset",
+    "dataset:process": "python scripts/build_dataset.py --input ./dataset/raw --output ./dataset/faces",
+    "dataset:full": "npm run dataset && npm run dataset:process"
   },
   "keywords": [
     "scraper",

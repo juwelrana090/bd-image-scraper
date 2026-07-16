@@ -30,6 +30,9 @@ export class PixabayScraper extends BaseScraper {
     workers: "bangladesh workers",
     children: "bangladesh children",
     portrait: "bangladesh portrait",
+    face: "bangladeshi portrait face",
+    headshot: "bangladesh man woman face closeup",
+    nid_style: "bangladeshi person id photo",
   };
 
   constructor() {

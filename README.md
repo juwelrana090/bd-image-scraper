@@ -137,20 +137,24 @@ UNSPLASH_ACCESS_KEY=your_unsplash_key_here
 ### API Key Setup
 
 #### Google Images (via SerpAPI) - FREE: 100 searches/month
+
 The Google Custom Search JSON API is permanently closed to new projects (2025). We use **SerpAPI** as a modern alternative:
 
 1. **Get SerpAPI Key**: [Free signup at serpapi.com](https://serpapi.com) - 100 searches/month free
 2. **Update `.env`**: Add your `SERPAPI_KEY`
 
 #### Pexels - FREE tier available
+
 1. **Get API Key**: [Sign up at pexels.com/api](https://www.pexels.com/api/)
 2. **Update `.env`**: Add your `PEXELS_API_KEY`
 
 #### Unsplash - FREE tier available
+
 1. **Get Access Key**: [Sign up at unsplash.com/developers](https://unsplash.com/developers)
 2. **Update `.env`**: Add your `UNSPLASH_ACCESS_KEY`
 
 #### Wikimedia Commons - No API key required! ✅
+
 Completely free with no setup needed. Works immediately.
 
 ---
@@ -214,3 +218,32 @@ npm run dev -- scrape -s google -c traditional -l 50
 https://console.cloud.google.com/apis/credentials?project=eloan-2c90c
 
 https://programmablesearchengine.google.com/controlpanel/all
+
+🚀 Usage:
+Quick start (all-in-one):
+
+npm run dataset:full
+Step-by-step:
+
+# 1. Build dataset (500+ images recommended for training)
+
+npm run build
+node dist/index.js dataset --limit 200
+
+# 2. Process faces
+
+pip install -r scripts/requirements.txt # one-time setup
+python scripts/build_dataset.py --input ./dataset/raw --output ./dataset/faces
+Face dataset command options:
+
+-s, --source <keys> # Sources (default: "free")
+-l, --limit <n> # Images per query (default: 100)  
+-o, --output <dir> # Raw output dir (default: ./dataset/raw)
+--process # Auto-run Python processor
+🎓 Ready for ML Training:
+The dataset/faces/ directory contains:
+
+25 high-quality 112×112 face images
+Standard ArcFace alignment (compatible with InsightFace fine-tuning)
+Comprehensive metadata (confidence, sharpness, bbox, face size)
+JSONL format (easy for ML training loops)

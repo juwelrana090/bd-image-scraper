@@ -189,6 +189,109 @@ program
     }
   });
 
+// ─── Dataset Command ─────────────────────────────────────────────────────────
+
+program
+  .command('dataset')
+  .alias('d')
+  .description('Build a face image dataset for NID face matching training')
+  .option('-s, --source <keys>', 'Sources comma-separated or "free"', 'free')
+  .option('-l, --limit <n>', 'Images per source per query', '100')
+  .option('-o, --output <dir>', 'Raw images output dir', './dataset/raw')
+  .option('--process', 'Run Python face processor after download')
+  .action(async (opts) => {
+    const path = await import('path');
+    const fs = await import('fs-extra');
+
+    // "free" expands to: openverse,wikimedia,pixabay (if key set)
+    const freeSources = ['openverse', 'wikimedia'];
+    if (process.env['PIXABAY_API_KEY']) freeSources.push('pixabay');
+
+    const sourceKeys =
+      opts.source === 'free'
+        ? freeSources
+        : opts.source.split(',').map((s: string) => s.trim());
+
+    const limit = parseInt(opts.limit);
+    const outputDir = path.resolve(opts.output);
+
+    // Face-optimised query categories — cycle through all of them
+    const faceCategories = [
+      'face',
+      'headshot',
+      'portrait',
+      'people',
+      'women',
+      'men',
+    ];
+
+    console.log(chalk.bold.green('\n🇧🇩  Building Face Dataset\n'));
+    console.log(chalk.gray(`Sources: ${sourceKeys.join(', ')}`));
+    console.log(chalk.gray(`Queries: ${faceCategories.join(', ')}`));
+    console.log(chalk.gray(`Limit:   ${limit} per source per query\n`));
+
+    await fs.ensureDir(outputDir);
+
+    const downloader = new Downloader({ outputDir });
+    let totalImages = 0;
+
+    for (const sourceKey of sourceKeys) {
+      if (!scraperRegistry[sourceKey]) continue;
+      const scraper = createScraper(sourceKey);
+
+      for (const category of faceCategories) {
+        // Skip if this scraper doesn't have this category
+        if (!scraper.categories[category]) continue;
+
+        console.log(chalk.yellow(`⟳ ${scraper.name} / ${category}...`));
+        try {
+          const imgs = await scraper.getImageUrls({ category, limit });
+          console.log(chalk.gray(`  found ${imgs.length} images`));
+
+          for (const img of imgs) {
+            const result = await downloader.download(img);
+            if (result.status === 'downloaded') {
+              totalImages++;
+              process.stdout.write(chalk.green('.'));
+            }
+          }
+          console.log();
+        } catch (err) {
+          const msg =
+            err instanceof Error ? err.message.split('\n')[0] : String(err);
+          console.log(chalk.red(`  ✗ ${msg}`));
+        }
+
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
+
+    console.log(
+      chalk.bold.green(
+        `\n✓ Downloaded ${totalImages} raw images → ${outputDir}\n`,
+      ),
+    );
+    console.log(chalk.cyan('Next step — extract faces:'));
+    console.log(
+      chalk.white(
+        `  python scripts/build_dataset.py --input ${outputDir} --output ./dataset/faces\n`,
+      ),
+    );
+
+    if (opts.process) {
+      console.log(chalk.yellow('\nRunning face processor...\n'));
+      const { execSync } = await import('child_process');
+      try {
+        execSync(
+          `python scripts/build_dataset.py --input "${outputDir}" --output ./dataset/faces`,
+          { stdio: 'inherit' },
+        );
+      } catch {
+        console.log(chalk.red('Python script failed. Run it manually.'));
+      }
+    }
+  });
+
 // ─── Scrape Command ──────────────────────────────────────────────────────────
 
 program
