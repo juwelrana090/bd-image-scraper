@@ -75,6 +75,7 @@ const SOURCE_ENV_KEYS: Record<string, string> = {
   google: 'SERPAPI_KEY',
   pexels: 'PEXELS_API_KEY',
   unsplash: 'UNSPLASH_ACCESS_KEY',
+  pixabay: 'PIXABAY_API_KEY',
 };
 
 // ─── Express App Setup ─────────────────────────────────────────────────────────
@@ -126,19 +127,23 @@ app.post('/api/scrape', (req: Request, res: Response) => {
 
   // Validation
   if (job.running) {
-    return res.status(409).json({ error: 'A scrape job is already running' });
+    res.status(409).json({ error: 'A scrape job is already running' });
+    return;
   }
 
   if (!sources || !Array.isArray(sources) || sources.length === 0) {
-    return res.status(400).json({ error: 'Sources array is required' });
+    res.status(400).json({ error: 'Sources array is required' });
+    return;
   }
 
   if (!category || typeof category !== 'string') {
-    return res.status(400).json({ error: 'Category is required' });
+    res.status(400).json({ error: 'Category is required' });
+    return;
   }
 
   if (!limit || typeof limit !== 'number' || limit <= 0) {
-    return res.status(400).json({ error: 'Limit must be a positive number' });
+    res.status(400).json({ error: 'Limit must be a positive number' });
+    return;
   }
 
   // Reset job state
@@ -156,7 +161,6 @@ app.post('/api/scrape', (req: Request, res: Response) => {
   };
 
   res.json({ jobId: job.jobId });
-  return;
 
   // Run scrape in background
   (async () => {

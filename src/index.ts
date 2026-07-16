@@ -15,6 +15,8 @@ import { GoogleImagesScraper } from './GoogleImagesScraper';
 import { WikimediaScraper } from './WikimediaScraper';
 import { PexelsScraper } from './PexelsScraper';
 import { UnsplashScraper } from './UnsplashScraper';
+import { OpenverseScraper } from './OpenverseScraper';
+import { PixabayScraper } from './PixabayScraper';
 import type { ImageRecord } from './types';
 
 export { BaseScraper };
@@ -33,6 +35,8 @@ export const scraperRegistry: Record<string, ScraperConstructor> = {
   wikimedia:     WikimediaScraper,
   pexels:        PexelsScraper,
   unsplash:      UnsplashScraper,
+  openverse:     OpenverseScraper,
+  pixabay:       PixabayScraper,
 };
 
 export function createScraper(key: string): BaseScraper {

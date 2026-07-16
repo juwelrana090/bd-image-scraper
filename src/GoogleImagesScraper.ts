@@ -53,90 +53,13 @@ export class GoogleImagesScraper extends BaseScraper {
     return this._categories;
   }
 
-  async getImageUrls({ category, limit }: ScrapeOptions): Promise<ImageRecord[]> {
-    const apiKey = process.env['SERPAPI_KEY'];
-
-    if (!apiKey) {
-      throw new Error(
-        'SerpAPI requires SERPAPI_KEY in .env\n' +
-        '→ Free signup: https://serpapi.com (100 free searches/month)'
-      );
-    }
-
-    const query = this._categories[category] ?? this._categories['people']!;
-    const images: ImageRecord[] = [];
-    const seen = new Set<string>();
-
-    // SerpAPI returns up to 100 results per page
-    let page = 0;
-
-    while (images.length < limit) {
-      const remaining = limit - images.length;
-
-      try {
-        const res = await axios.get<SerpApiResponse>(SERPAPI_URL, {
-          params: {
-            engine: 'google_images',
-            q: query,
-            api_key: apiKey,
-            num: Math.min(100, remaining),
-            ijn: page,
-          },
-        });
-
-        // Check for API errors
-        if (res.data.error) {
-          throw new Error(`SerpAPI error: ${res.data.error}`);
-        }
-
-        const results = res.data.images_results ?? [];
-        if (results.length === 0) break;
-
-        for (const result of results) {
-          if (images.length >= limit) break;
-
-          const imageUrl = result.original;
-          if (!imageUrl || seen.has(imageUrl)) continue;
-
-          // Apply quality filter
-          if (result.original_width < 200) continue;
-
-          seen.add(imageUrl);
-
-          images.push({
-            url: imageUrl,
-            alt: result.title,
-            title: result.title,
-            source: this.name,
-            category,
-            pageUrl: result.source,
-            scrapedAt: new Date().toISOString(),
-          });
-        }
-
-        // If we got fewer results than requested, we're likely out of results
-        if (results.length < Math.min(100, remaining)) break;
-
-        page++;
-        if (images.length < limit) await sleep(300);
-      } catch (error: any) {
-        if (error.response?.status === 401) {
-          throw new Error(
-            'SerpAPI key error (401): Your API key is invalid.\n' +
-            'Fix: Get a valid key at https://serpapi.com\n' +
-            'and set SERPAPI_KEY in .env'
-          );
-        }
-        if (error.response?.status === 429) {
-          throw new Error(
-            'SerpAPI quota exceeded (100 searches/month free limit reached).\n' +
-            'Try: --source wikimedia (free, no key needed)'
-          );
-        }
-        throw error;
-      }
-    }
-
-    return images;
+  async getImageUrls(_opts: ScrapeOptions): Promise<ImageRecord[]> {
+    throw new Error(
+      'Google Custom Search API is permanently closed to new GCP projects (2025).\n' +
+      'Use these free alternatives instead:\n' +
+      '  node dist/index.js scrape -s openverse   (no key needed)\n' +
+      '  node dist/index.js scrape -s pixabay      (free key: pixabay.com/api/docs)\n' +
+      '  node dist/index.js scrape -s wikimedia    (no key needed)',
+    );
   }
 }
