@@ -1,17 +1,22 @@
 {
   "name": "bd-image-scraper",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Scrape and download images from popular Bangladeshi news websites",
-  "main": "src/index.js",
+  "main": "dist/index.js",
   "bin": {
-    "bd-scraper": "src/index.js"
+    "bd-scraper": "dist/index.js"
   },
   "scripts": {
-    "start": "node src/index.js",
-    "scrape": "node src/index.js scrape",
-    "list": "node src/index.js list"
+    "build": "tsc",
+    "build:watch": "tsc --watch",
+    "clean": "rm -rf dist",
+    "dev": "ts-node src/index.ts",
+    "start": "node dist/index.js",
+    "scrape": "npm run build && node dist/index.js scrape",
+    "list": "npm run build && node dist/index.js list",
+    "lint": "tsc --noEmit"
   },
-  "keywords": ["scraper", "bangladesh", "images", "news", "web-scraping", "cheerio"],
+  "keywords": ["scraper", "bangladesh", "images", "news", "web-scraping", "typescript"],
   "license": "MIT",
   "dependencies": {
     "axios": "^1.6.7",
@@ -22,5 +27,12 @@
     "dotenv": "^16.4.1",
     "fs-extra": "^11.2.0",
     "p-limit": "^3.1.0"
+  },
+  "devDependencies": {
+    "@types/cli-progress": "^3.11.5",
+    "@types/fs-extra": "^11.0.4",
+    "@types/node": "^20.11.5",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.3.3"
   }
 }
