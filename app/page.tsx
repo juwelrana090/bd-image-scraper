@@ -63,35 +63,50 @@ export default function Home() {
           <div>
             <h3 className="text-xs font-bold text-[#8b949e] uppercase mb-2">Sources</h3>
             <div className="space-y-1">
-              {sources.map(s => (
-                <label key={s.key}
-                  className={`flex items-center gap-2 px-2 py-1.5 rounded-md cursor-pointer
-                              border-l-2 transition-all
-                              ${selectedSources.includes(s.key)
-                                ? 'border-[#006A4E] bg-[#21262d]'
-                                : 'border-transparent hover:bg-[#21262d]'}
-                              ${s.disabled ? 'opacity-40 cursor-not-allowed' : ''}`}>
-                  <input type="checkbox"
-                    disabled={s.disabled}
-                    checked={selectedSources.includes(s.key)}
-                    onChange={e => {
-                      if (e.target.checked) {
-                        update({ selectedSources: [...selectedSources, s.key] });
-                      } else {
-                        update({ selectedSources: selectedSources.filter(k => k !== s.key) });
-                      }
-                    }}
-                    className="accent-[#006A4E]" />
-                  <span className="flex-1 text-sm">{s.name}</span>
-                  {s.disabled
-                    ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#3d1a1a] text-[#f85149]">dead</span>
-                    : !s.requiresKey
-                    ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#21262d] text-[#8b949e]">free</span>
-                    : s.keyConfigured
-                    ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#0d2818] text-[#3fb950]">key ✓</span>
-                    : <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#2d1010] text-[#f85149]">no key</span>}
-                </label>
-              ))}
+              {sources.map(s => {
+                const isDisabledInFaceMode = faceMode && s.isNewsScraper;
+                const isChecked = selectedSources.includes(s.key);
+
+                return (
+                  <label key={s.key}
+                    className={`flex items-center gap-2 px-2 py-1.5 rounded-md
+                                border-l-2 transition-all
+                                ${isChecked && !isDisabledInFaceMode
+                                  ? 'border-[#006A4E] bg-[#21262d]'
+                                  : 'border-transparent hover:bg-[#21262d]'}
+                                ${s.disabled || isDisabledInFaceMode
+                                  ? 'opacity-40 cursor-not-allowed'
+                                  : 'cursor-pointer'}`}
+                    title={
+                      isDisabledInFaceMode
+                        ? "Disabled in Face Mode — HTML scrapers cannot find face images"
+                        : ""
+                    }>
+                    <input type="checkbox"
+                      disabled={s.disabled || isDisabledInFaceMode}
+                      checked={isChecked && !isDisabledInFaceMode}
+                      onChange={e => {
+                        if (isDisabledInFaceMode) return;
+                        if (e.target.checked) {
+                          update({ selectedSources: [...selectedSources, s.key] });
+                        } else {
+                          update({ selectedSources: selectedSources.filter(k => k !== s.key) });
+                        }
+                      }}
+                      className="accent-[#006A4E]" />
+                    <span className="flex-1 text-sm">{s.name}</span>
+                    {s.disabled
+                      ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#3d1a1a] text-[#f85149]">dead</span>
+                      : isDisabledInFaceMode
+                      ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#1a1a2d] text-[#58a6ff]">html</span>
+                      : !s.requiresKey
+                      ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#21262d] text-[#8b949e]">free</span>
+                      : s.keyConfigured
+                      ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#0d2818] text-[#3fb950]">key ✓</span>
+                      : <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#2d1010] text-[#f85149]">no key</span>}
+                  </label>
+                );
+              })}
             </div>
           </div>
 
@@ -131,18 +146,21 @@ export default function Home() {
                 onChange={e => {
                   const checked = e.target.checked;
                   if (checked) {
-                    // Face mode: only select API-based scrapers that work
-                    const faceModeSources = ['wikimedia', 'openverse', 'pexels', 'pixabay', 'unsplash'];
-                    const available = sources
-                      .filter(s => faceModeSources.includes(s.key) && (!s.requiresKey || s.keyConfigured))
+                    // Face mode: select all non-HTML scrapers that are available
+                    const faceSources = sources
+                      .filter(s =>
+                        !s.isNewsScraper &&
+                        !s.disabled &&
+                        (!s.requiresKey || s.keyConfigured)
+                      )
                       .map(s => s.key);
-                    update({ faceMode: true, selectedSources: available });
+                    update({ faceMode: true, selectedSources: faceSources });
                   } else {
-                    // Normal mode: restore all free sources
-                    const freeSources = sources
+                    // Normal mode: restore all free/configured sources
+                    const allSources = sources
                       .filter(s => !s.disabled && (!s.requiresKey || s.keyConfigured))
                       .map(s => s.key);
-                    update({ faceMode: false, selectedSources: freeSources });
+                    update({ faceMode: false, selectedSources: allSources });
                   }
                 }}
                 className="accent-[#006A4E] w-4 h-4" />

@@ -4,6 +4,8 @@ import { DailyStarScraper } from "./DailyStarScraper";
 import { BDNews24Scraper } from "./BDNews24Scraper";
 import { BanglaTribuneScraper } from "./BanglaTribuneScraper";
 import { JugantorScraper } from "./JugantorScraper";
+import { BingImagesScraper } from "./BingImagesScraper";
+import { DuckDuckGoScraper } from "./DuckDuckGoScraper";
 import { GoogleImagesScraper } from "./GoogleImagesScraper";
 import { WikimediaScraper } from "./WikimediaScraper";
 import { OpenverseScraper } from "./OpenverseScraper";
@@ -21,6 +23,8 @@ export const scraperRegistry: Record<string, ScraperConstructor> = {
   bdnews24: BDNews24Scraper,
   banglatribune: BanglaTribuneScraper,
   jugantor: JugantorScraper,
+  bing: BingImagesScraper,
+  duckduckgo: DuckDuckGoScraper,
   google: GoogleImagesScraper,
   wikimedia: WikimediaScraper,
   openverse: OpenverseScraper,

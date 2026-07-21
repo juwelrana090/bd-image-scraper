@@ -15,8 +15,8 @@ export async function GET() {
     }
   > = {};
 
-  // Test only free API sources (skip news scrapers and key-required)
-  const testSources = ["wikimedia", "openverse"];
+  // Test free API sources + direct scrapers (skip news scrapers and key-required)
+  const testSources = ["wikimedia", "openverse", "bing", "duckduckgo", "google"];
 
   for (const key of testSources) {
     const start = Date.now();

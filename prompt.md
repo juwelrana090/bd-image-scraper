@@ -1,65 +1,627 @@
-Found the issues. Looking at timestamps and logs:
+Now I have the full picture. Two separate problems:
 
-1. **News scrapers finish in `<1 second`** → modern JS-heavy sites (Prothom Alo, Daily Star etc.) don't include images in initial HTML — cheerio scraper gets empty page
-2. **Wikimedia/Openverse silently fail** — catch blocks return `[]` without logging the actual error, so it shows `0 images` with ✓ instead of showing the real error
-3. **Double filter killing results** — `faceMode` already sets `category='face'` which makes scrapers search for face images, but THEN a second `isFaceRelated()` filter removes Bengali-titled images (Wikimedia titles use underscores, Bengali characters, etc.)
+1. **Face mode auto-select bug** — user manually picked news scrapers, face mode toggle didn't override them. UI needs to **disable** news scraper checkboxes when face mode is on.
+
+2. **Need more free image sources** — add Bing Images + DuckDuckGo Images (both work without any API key) + fix Google to scrape directly.
 
 ---
 
 ````
-# BD Scraper UI — Fix Scraping Issues
-
-## Root causes identified:
-
-1. Silent failures: Wikimedia/Openverse catch blocks do `break` without
-   logging the error → shows "0 images" with ✓ instead of showing the error
-2. Double filtering: faceMode already sets category='face' which makes
-   scrapers use face-specific queries. The additional isFaceRelated() filter
-   in route.ts then removes everything when titles are in Bengali/use underscores
-3. News scrapers useless for face mode: JS-rendered sites return 0 images
-   via cheerio. When faceMode=true they should be skipped automatically
-4. Missing test/debug endpoint: no way to verify which sources actually work
+# BD Scraper UI — Add Bing/DDG/Google Direct Scrapers + Fix Face Mode UI
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## FIX 1 — app/api/scrape/route.ts
+## PART 1 — New scrapers (no API key needed)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-### 1A. Remove the redundant isFaceRelated post-filter
-When faceMode=true, the category is already set to 'face' which makes
-each scraper use its own face-specific search query. The post-filter
-is redundant AND harmful (breaks Bengali titles).
+### Create lib/scrapers/BingImagesScraper.ts
 
-Replace the filtered block in runScrape():
+Bing Images returns image URLs in `.iusc` elements with a JSON `m` attribute.
+Pagination uses `first` offset (0, 35, 70, ...).
+
 ```ts
-// OLD (breaks when titles are in Bengali or contain underscores):
-// const filtered = faceMode
-//   ? imgs.filter((img) => isFaceRelated(img.title + " " + img.alt))
-//   : imgs;
+import axios from 'axios';
+import { load } from 'cheerio';
+import { sleep } from '@/lib/utils';
+import type { ScrapeOptions, ImageRecord } from '@/lib/types';
+import { BaseScraper } from '@/lib/scrapers/BaseScraper';
 
-// NEW: Trust each scraper's own category query
-const filtered = imgs;
-allImages.push(...filtered);
-jobState.sourceDone[key] = { count: filtered.length };
+interface BingImageData {
+  murl: string;   // original image URL
+  purl: string;   // page URL
+  t:    string;   // title
+}
+
+export class BingImagesScraper extends BaseScraper {
+  private readonly _categories: Record<string, string> = {
+    people:      'bangladeshi people',
+    women:       'bangladeshi women',
+    men:         'bangladeshi men',
+    face:        'bangladeshi person portrait face',
+    headshot:    'bangladesh portrait headshot',
+    nid:         'bangladeshi person id photo portrait',
+    portrait:    'bangladesh portrait person',
+    rural:       'bangladesh village people',
+    dhaka:       'dhaka bangladesh people',
+    festival:    'bangladesh eid festival people',
+    traditional: 'bangladesh traditional dress people',
+    workers:     'bangladesh workers',
+    children:    'bangladesh children',
+  };
+
+  constructor() {
+    super({ name: 'Bing Images', baseUrl: 'https://www.bing.com' });
+  }
+
+  get categories(): Record<string, string> { return this._categories; }
+
+  async getImageUrls({ category, limit }: ScrapeOptions): Promise<ImageRecord[]> {
+    const query  = this._categories[category] ?? this._categories['people']!;
+    const images: ImageRecord[] = [];
+    const seen   = new Set<string>();
+    let   first  = 0;
+    const PER_PAGE = 35;
+
+    while (images.length < limit) {
+      let res;
+      try {
+        res = await axios.get('https://www.bing.com/images/search', {
+          params: {
+            q:     query,
+            form:  'HDRSC2',
+            first: first,
+            count: PER_PAGE,
+            adlt:  'off',
+          },
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+              'AppleWebKit/537.36 (KHTML, like Gecko) ' +
+              'Chrome/122.0.0.0 Safari/537.36',
+            'Accept':          'text/html,application/xhtml+xml',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer':         'https://www.bing.com/',
+          },
+          timeout: 20_000,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Bing Images failed: ${msg}`);
+      }
+
+      const $     = load(res.data);
+      const found: string[] = [];
+
+      // Method 1: .iusc elements with JSON m attribute
+      $('.iusc').each((_, el) => {
+        if (images.length + found.length >= limit) return false;
+        const m = $(el).attr('m');
+        if (!m) return;
+        try {
+          const data: BingImageData = JSON.parse(m);
+          const url = data.murl;
+          if (!url || seen.has(url) || !this.isValidImageUrl(url)) return;
+          seen.add(url);
+          found.push(url);
+          images.push({
+            url,
+            alt:       data.t || query,
+            title:     data.t || query,
+            source:    this.name,
+            category,
+            pageUrl:   data.purl || `https://www.bing.com/images/search?q=${encodeURIComponent(query)}`,
+            scrapedAt: new Date().toISOString(),
+          });
+        } catch { /* skip malformed JSON */ }
+      });
+
+      // Method 2: fallback — parse murl from raw HTML if Method 1 found nothing
+      if (found.length === 0) {
+        const murlMatches = res.data.match(/"murl":"(https?:\/\/[^"]+)"/g) ?? [];
+        for (const match of murlMatches) {
+          if (images.length >= limit) break;
+          const url = match.replace(/"murl":"/, '').replace(/"$/, '');
+          if (!url || seen.has(url) || !this.isValidImageUrl(url)) continue;
+          seen.add(url);
+          images.push({
+            url,
+            alt:       query,
+            title:     query,
+            source:    this.name,
+            category,
+            pageUrl:   `https://www.bing.com/images/search?q=${encodeURIComponent(query)}`,
+            scrapedAt: new Date().toISOString(),
+          });
+        }
+        if (images.length === 0) break; // no results at all
+      }
+
+      console.log(`[Bing] first=${first} → ${found.length} new | total: ${images.length}`);
+      if (images.length >= limit) break;
+
+      first += PER_PAGE;
+      if (first > 500) break; // Bing stops returning new results after ~500
+      await sleep(600);
+    }
+
+    console.log(`[Bing] DONE — ${images.length} images`);
+    return images;
+  }
+}
 ````
 
-### 1B. Skip news scrapers when faceMode=true
+### Create lib/scrapers/DuckDuckGoScraper.ts
 
-News scrapers use cheerio on JS-rendered sites and return 0 for face images.
-Skip them automatically when faceMode is enabled.
-
-Define which scrapers work well in face mode:
+DDG requires a vqd token from an initial request, then fetches image JSON.
 
 ```ts
-// API-based scrapers that actually support face image search
-const FACE_MODE_SOURCES = new Set([
+import axios from "axios";
+import { sleep } from "@/lib/utils";
+import type { ScrapeOptions, ImageRecord } from "@/lib/types";
+import { BaseScraper } from "@/lib/scrapers/BaseScraper";
+
+interface DDGImageResult {
+  image: string;
+  thumbnail: string;
+  url: string;
+  title: string;
+  width: number;
+  height: number;
+}
+
+interface DDGResponse {
+  results: DDGImageResult[];
+  next?: string;
+}
+
+export class DuckDuckGoScraper extends BaseScraper {
+  private readonly _categories: Record<string, string> = {
+    people: "bangladeshi people",
+    women: "bangladeshi women portrait",
+    men: "bangladeshi men portrait",
+    face: "bangladeshi person portrait face closeup",
+    headshot: "bangladesh headshot portrait",
+    nid: "bangladeshi person identity portrait",
+    portrait: "bangladesh portrait person",
+    rural: "bangladesh village people",
+    dhaka: "dhaka bangladesh people street",
+    festival: "bangladesh festival eid people",
+    traditional: "bangladesh traditional saree dress",
+    workers: "bangladesh workers garment",
+    children: "bangladesh children school",
+  };
+
+  constructor() {
+    super({ name: "DuckDuckGo", baseUrl: "https://duckduckgo.com" });
+  }
+
+  get categories(): Record<string, string> {
+    return this._categories;
+  }
+
+  async getImageUrls({
+    category,
+    limit,
+  }: ScrapeOptions): Promise<ImageRecord[]> {
+    const query = this._categories[category] ?? this._categories["people"]!;
+    const images: ImageRecord[] = [];
+    const seen = new Set<string>();
+
+    // Step 1: Get vqd token (required for image API)
+    let vqd: string;
+    try {
+      const initRes = await axios.get("https://duckduckgo.com/", {
+        params: { q: query },
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+          Accept: "text/html",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+        timeout: 15_000,
+      });
+      const match = (initRes.data as string).match(/vqd=["']?([\d-]+)["']?/);
+      if (!match?.[1])
+        throw new Error("Could not extract vqd token from DuckDuckGo");
+      vqd = match[1];
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`DuckDuckGo init failed: ${msg}`);
+    }
+
+    // Step 2: Paginate image results
+    let offset = 0;
+
+    while (images.length < limit) {
+      let res;
+      try {
+        res = await axios.get<DDGResponse>("https://duckduckgo.com/i.js", {
+          params: {
+            q,
+            o: "json",
+            p: "-1",
+            s: offset,
+            u: "bing",
+            f: ",,,,,",
+            l: "us-en",
+            vqd,
+          },
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            Accept: "application/json",
+            "Accept-Language": "en-US,en;q=0.9",
+            Referer: "https://duckduckgo.com/",
+          },
+          timeout: 15_000,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`DuckDuckGo images failed: ${msg}`);
+      }
+
+      const results = res.data.results ?? [];
+      console.log(
+        `[DDG] offset=${offset} → ${results.length} results | total: ${images.length}`,
+      );
+
+      if (results.length === 0) break;
+
+      for (const item of results) {
+        if (images.length >= limit) break;
+        const url = item.image;
+        if (!url || seen.has(url) || !this.isValidImageUrl(url)) continue;
+        if (item.width < 100 || item.height < 100) continue;
+        seen.add(url);
+        images.push({
+          url,
+          alt: item.title || query,
+          title: item.title || query,
+          source: this.name,
+          category,
+          pageUrl: item.url || "",
+          scrapedAt: new Date().toISOString(),
+        });
+      }
+
+      if (!res.data.next || images.length >= limit) break;
+      offset += results.length;
+      await sleep(500);
+    }
+
+    console.log(`[DDG] DONE — ${images.length} images`);
+    return images;
+  }
+}
+```
+
+### Update lib/scrapers/GoogleImagesScraper.ts — scrape google.com directly
+
+Replace the always-throws implementation with direct HTML scraping.
+Google embeds original image URLs in the page as `"ou":"URL"` JSON fields.
+
+```ts
+import axios from "axios";
+import { sleep } from "@/lib/utils";
+import type { ScrapeOptions, ImageRecord } from "@/lib/types";
+import { BaseScraper } from "@/lib/scrapers/BaseScraper";
+
+export class GoogleImagesScraper extends BaseScraper {
+  private readonly _categories: Record<string, string> = {
+    people: "bangladeshi people",
+    women: "bangladeshi women portrait",
+    men: "bangladeshi men portrait",
+    face: "bangladeshi person face portrait",
+    headshot: "bangladesh headshot portrait person",
+    nid: "bangladeshi person photo identity",
+    portrait: "bangladesh portrait person",
+    rural: "bangladesh village people",
+    dhaka: "dhaka bangladesh people",
+    festival: "bangladesh eid festival celebration",
+    traditional: "bangladesh traditional dress",
+    workers: "bangladesh workers",
+    children: "bangladesh children",
+  };
+
+  constructor() {
+    super({ name: "Google Images", baseUrl: "https://www.google.com" });
+  }
+
+  get categories(): Record<string, string> {
+    return this._categories;
+  }
+
+  async getImageUrls({
+    category,
+    limit,
+  }: ScrapeOptions): Promise<ImageRecord[]> {
+    const query = this._categories[category] ?? this._categories["people"]!;
+    const images: ImageRecord[] = [];
+    const seen = new Set<string>();
+
+    // Google Images uses udm=2 for image search
+    let res;
+    try {
+      res = await axios.get("https://www.google.com/search", {
+        params: { q: query, udm: "2", num: 100, hl: "en" },
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Linux; Android 10; K) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/122.0.6261.105 Mobile Safari/537.36",
+          Accept: "text/html",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+        timeout: 20_000,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Google Images request failed: ${msg}`);
+    }
+
+    const html = res.data as string;
+
+    // Extract original image URLs — Google stores them as "ou":"URL" in script data
+    const ouMatches = html.matchAll(/"ou"\s*:\s*"(https?:\/\/[^"]+)"/g);
+    for (const match of ouMatches) {
+      if (images.length >= limit) break;
+      const url = match[1]!;
+      if (!url || seen.has(url) || !this.isValidImageUrl(url)) continue;
+      // Skip Google's own thumbnails and tracking URLs
+      if (url.includes("google.com") || url.includes("gstatic.com")) continue;
+      seen.add(url);
+      images.push({
+        url,
+        alt: query,
+        title: query,
+        source: this.name,
+        category,
+        pageUrl: `https://www.google.com/search?q=${encodeURIComponent(query)}&udm=2`,
+        scrapedAt: new Date().toISOString(),
+      });
+    }
+
+    // Fallback: extract from data-src or imgurl params
+    if (images.length < 5) {
+      const imgurlMatches = html.matchAll(/imgurl=(https?%3A%2F%2F[^&"]+)/g);
+      for (const match of imgurlMatches) {
+        if (images.length >= limit) break;
+        try {
+          const url = decodeURIComponent(match[1]!);
+          if (!url || seen.has(url) || !this.isValidImageUrl(url)) continue;
+          if (url.includes("google.com")) continue;
+          seen.add(url);
+          images.push({
+            url,
+            alt: query,
+            title: query,
+            source: this.name,
+            category,
+            pageUrl: `https://www.google.com/search?q=${encodeURIComponent(query)}&udm=2`,
+            scrapedAt: new Date().toISOString(),
+          });
+        } catch {
+          continue;
+        }
+      }
+    }
+
+    console.log(`[Google] DONE — ${images.length} images`);
+    return images;
+  }
+}
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## PART 2 — Register new scrapers
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+### Update lib/scrapers/index.ts
+
+Add imports:
+
+```ts
+import { BingImagesScraper } from "./BingImagesScraper";
+import { DuckDuckGoScraper } from "./DuckDuckGoScraper";
+```
+
+Add to scraperRegistry (put before google):
+
+```ts
+bing:        BingImagesScraper,
+duckduckgo:  DuckDuckGoScraper,
+google:      GoogleImagesScraper,   // now scrapes directly
+```
+
+### Update app/api/sources/route.ts
+
+Remove `google` from disabled and update SOURCE_ENV_KEYS:
+
+```ts
+const SOURCE_ENV_KEYS: Record<string, string> = {
+  // google no longer requires an API key
+  pexels: "PEXELS_API_KEY",
+  unsplash: "UNSPLASH_ACCESS_KEY",
+  pixabay: "PIXABAY_API_KEY",
+};
+
+// Scrapers that work without any API key
+const FREE_NO_KEY = new Set([
+  "prothomalo",
+  "dailystar",
+  "bdnews24",
+  "banglatribune",
+  "jugantor",
   "wikimedia",
   "openverse",
-  "pexels",
-  "pixabay",
-  "unsplash",
+  "bing",
+  "duckduckgo",
+  "google",
 ]);
 
-// News scrapers that use cheerio HTML parsing (skip in face mode)
+export async function GET() {
+  const sources = Object.entries(scraperRegistry).map(([key, Ctor]) => {
+    const s = new Ctor();
+    const envKey = SOURCE_ENV_KEYS[key] ?? null;
+    const requiresKey = !!envKey;
+    const keyConfigured = requiresKey ? !!process.env[envKey!] : false;
+    const isNewsScraper = [
+      "prothomalo",
+      "dailystar",
+      "bdnews24",
+      "banglatribune",
+      "jugantor",
+    ].includes(key);
+
+    return {
+      key,
+      name: s.name,
+      categories: Object.keys(s.categories),
+      requiresKey,
+      keyConfigured: requiresKey ? keyConfigured : false,
+      disabled: false, // nothing is permanently disabled now
+      envKey,
+      isNewsScraper, // UI uses this to disable checkbox in face mode
+    };
+  });
+  return NextResponse.json(sources);
+}
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## PART 3 — Fix Face Mode UI (app/page.tsx)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+### 3A. Add isNewsScraper to SourceInfo type in hooks/useScraper.ts
+
+```ts
+export interface SourceInfo {
+  key: string;
+  name: string;
+  categories: string[];
+  requiresKey: boolean;
+  keyConfigured: boolean;
+  disabled: boolean;
+  envKey: string | null;
+  isNewsScraper: boolean; // ← add this
+}
+```
+
+### 3B. Fix the sources checklist in app/page.tsx
+
+Replace the source checklist label to:
+
+- Disable news scrapers when face mode is ON
+- Show a "face mode" tooltip on disabled news scrapers
+
+```tsx
+{
+  sources.map((s) => {
+    const isDisabledInFaceMode = faceMode && s.isNewsScraper;
+    const isChecked = selectedSources.includes(s.key);
+
+    return (
+      <label
+        key={s.key}
+        className={`flex items-center gap-2 px-2 py-1.5 rounded-md
+                  border-l-2 transition-all
+                  ${
+                    isChecked && !isDisabledInFaceMode
+                      ? "border-[#006A4E] bg-[#21262d]"
+                      : "border-transparent hover:bg-[#21262d]"
+                  }
+                  ${
+                    s.disabled || isDisabledInFaceMode
+                      ? "opacity-40 cursor-not-allowed"
+                      : "cursor-pointer"
+                  }`}
+        title={
+          isDisabledInFaceMode
+            ? "Disabled in Face Mode — HTML scrapers cannot find face images"
+            : ""
+        }
+      >
+        <input
+          type="checkbox"
+          disabled={s.disabled || isDisabledInFaceMode}
+          checked={isChecked && !isDisabledInFaceMode}
+          onChange={(e) => {
+            if (isDisabledInFaceMode) return;
+            if (e.target.checked) {
+              update({ selectedSources: [...selectedSources, s.key] });
+            } else {
+              update({
+                selectedSources: selectedSources.filter((k) => k !== s.key),
+              });
+            }
+          }}
+          className="accent-[#006A4E]"
+        />
+        <span className="flex-1 text-sm">{s.name}</span>
+        {s.disabled ? (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#3d1a1a] text-[#f85149]">
+            dead
+          </span>
+        ) : isDisabledInFaceMode ? (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#1a1a2d] text-[#58a6ff]">
+            html
+          </span>
+        ) : !s.requiresKey ? (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#21262d] text-[#8b949e]">
+            free
+          </span>
+        ) : s.keyConfigured ? (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#0d2818] text-[#3fb950]">
+            key ✓
+          </span>
+        ) : (
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#2d1010] text-[#f85149]">
+            no key
+          </span>
+        )}
+      </label>
+    );
+  });
+}
+```
+
+### 3C. Fix the Face Mode toggle onChange to select new scrapers too
+
+```tsx
+onChange={e => {
+  const checked = e.target.checked;
+  if (checked) {
+    // Face mode: select all non-HTML scrapers that are available
+    const faceSources = sources
+      .filter(s =>
+        !s.isNewsScraper &&     // skip HTML scrapers
+        !s.disabled &&
+        (!s.requiresKey || s.keyConfigured)
+      )
+      .map(s => s.key);
+    update({ faceMode: true, selectedSources: faceSources });
+  } else {
+    // Normal mode: restore all free/configured sources
+    const allSources = sources
+      .filter(s => !s.disabled && (!s.requiresKey || s.keyConfigured))
+      .map(s => s.key);
+    update({ faceMode: false, selectedSources: allSources });
+  }
+}}
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## PART 4 — Update scrape route for new scrapers
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+In app/api/scrape/route.ts, update NEWS_SCRAPERS set:
+
+```ts
 const NEWS_SCRAPERS = new Set([
   "prothomalo",
   "dailystar",
@@ -67,330 +629,56 @@ const NEWS_SCRAPERS = new Set([
   "banglatribune",
   "jugantor",
 ]);
+// bing, duckduckgo, google are NOT news scrapers — they work in face mode
 ```
 
-In the source loop, skip news scrapers when faceMode:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## PART 5 — Update Test endpoint
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+In app/api/test/route.ts, add new scrapers to test:
 
 ```ts
-for (let i = 0; i < sources.length; i++) {
-  if (jobState.cancelled) break;
-
-  const key = sources[i]!;
-
-  // Skip news scrapers in face mode — they use HTML parsing and
-  // return 0 results for face-specific category queries
-  if (faceMode && NEWS_SCRAPERS.has(key)) {
-    jobState.sourceDone[key] = { count: 0, error: 'skipped (face mode uses API sources only)' };
-    broadcast({ type: 'source:skip', source: key });
-    addLog('warn', `${key}: skipped (face mode — use Wikimedia/Openverse/Pixabay instead)`);
-    continue;
-  }
-
-  // ... rest of loop unchanged
-```
-
-### 1C. Add elapsed time logging per source
-
-```ts
-const srcStart = Date.now();
-// ... after getImageUrls:
-const elapsed = ((Date.now() - srcStart) / 1000).toFixed(1);
-addLog("success", `${key}: ${filtered.length} images found (${elapsed}s)`);
+const testSources = ["wikimedia", "openverse", "bing", "duckduckgo", "google"];
 ```
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-## FIX 2 — lib/scrapers/WikimediaScraper.ts
+## BUILD & VERIFY
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Replace the silent catch block with proper error logging:
+1. pnpm build → 0 errors
 
-```ts
-} catch (err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  console.error(`[Wikimedia] page ${page} failed: ${msg}`);
-  // Re-throw so the caller's try/catch can handle and log it properly
-  if (images.length === 0) throw new Error(`Wikimedia API failed: ${msg}`);
-  break; // If we already have some images, keep them
-}
-```
+2. pnpm dev → open http://localhost:3000
 
-Also reduce the minimum quality filters to get more results:
+3. Click "🔍 Test Sources" → should show results for bing, duckduckgo, google
 
-```ts
-// OLD:
-// if (info.width < 250) continue;
-// if (info.size  < 8_000) continue;
+4. Enable Face-Only Mode:
+   - News scrapers (prothomalo, dailystar etc.) → greyed out with "html" badge
+   - API + direct scrapers auto-selected:
+     wikimedia ✓, openverse ✓, bing ✓, duckduckgo ✓, google ✓
+     pexels ✓, pixabay ✓, unsplash ✓ (if keys set)
 
-// NEW — more permissive:
-if (info.width < 100) continue; // only skip very tiny images
-if (info.size < 2_000) continue; // only skip < 2KB (trackers)
-```
+5. Start Scraping with limit=100:
+   - Should collect 500-800 images total across all sources
+   - Log should show actual image counts per source
 
-Also add more face-specific search queries to categories:
-
-```ts
-private readonly _categories: Record<string, string> = {
-  people:      'bangladeshi people',
-  women:       'bangladeshi women',
-  rural:       'rural Bangladesh',
-  dhaka:       'Dhaka Bangladesh people',
-  festival:    'Bangladesh festival',
-  traditional: 'Bangladesh traditional',
-  workers:     'Bangladesh workers',
-  portrait:    'Bangladesh portrait',
-  face:        'Bangladesh portrait',          // simpler query = more results
-  headshot:    'bangladesh person portrait',
-  nid:         'bangladeshi portrait photo',
-  children:    'bangladesh children',
-};
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 3 — lib/scrapers/OpenverseScraper.ts
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Replace silent catch with proper error:
-
-```ts
-} catch (err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  console.error(`[Openverse] page ${page} failed: ${msg}`);
-  if (images.length === 0) throw new Error(`Openverse API failed: ${msg}`);
-  break;
-}
-```
-
-Simplify the face category query:
-
-```ts
-face:     'bangladeshi portrait',         // shorter = more results
-headshot: 'bangladesh person',
-nid:      'bangladeshi identity',
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 4 — app/api/test/route.ts (new file)
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Create `app/api/test/route.ts` to diagnose which sources work:
-
-```ts
-import { NextResponse } from "next/server";
-import { createScraper, scraperRegistry } from "@/lib/scrapers";
-
-export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
-
-export async function GET() {
-  const results: Record<
-    string,
-    {
-      status: "ok" | "error" | "skip";
-      count?: number;
-      error?: string;
-      ms?: number;
-    }
-  > = {};
-
-  // Test only free API sources (skip news scrapers and key-required)
-  const testSources = ["wikimedia", "openverse"];
-
-  for (const key of testSources) {
-    const start = Date.now();
-    try {
-      const scraper = createScraper(key);
-      const imgs = await scraper.getImageUrls({
-        category: "people",
-        limit: 3, // just 3 to test quickly
-      });
-      results[key] = {
-        status: "ok",
-        count: imgs.length,
-        ms: Date.now() - start,
-      };
-    } catch (err) {
-      results[key] = {
-        status: "error",
-        error: err instanceof Error ? err.message : String(err),
-        ms: Date.now() - start,
-      };
-    }
-  }
-
-  return NextResponse.json(results);
-}
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 5 — app/page.tsx — Auto-deselect news scrapers in face mode
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-When user enables Face Mode, automatically deselect news scrapers
-and select only API-based scrapers. Add this to the faceMode toggle:
-
-In the Face Mode checkbox `onChange` handler:
-
-```tsx
-onChange={e => {
-  const checked = e.target.checked;
-  if (checked) {
-    // Face mode: only select API-based scrapers that work
-    const faceModeSources = ['wikimedia', 'openverse', 'pexels', 'pixabay', 'unsplash'];
-    const available = sources
-      .filter(s => faceModeSources.includes(s.key) && (!s.requiresKey || s.keyConfigured))
-      .map(s => s.key);
-    update({ faceMode: true, selectedSources: available });
-  } else {
-    // Normal mode: restore all free sources
-    const freeSources = sources
-      .filter(s => !s.disabled && (!s.requiresKey || s.keyConfigured))
-      .map(s => s.key);
-    update({ faceMode: false, selectedSources: freeSources });
-  }
-}}
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 6 — Add "Test Sources" button to UI
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Add a Test button in the sidebar below the sources list.
-When clicked, calls /api/test and shows results in a small modal.
-
-Add to app/page.tsx sidebar section:
-
-```tsx
-{
-  /* Test button */
-}
-<div>
-  <button
-    onClick={async () => {
-      const res = await fetch("/api/test");
-      const data = await res.json();
-      const msg = Object.entries(data)
-        .map(
-          ([k, v]: [string, any]) =>
-            `${k}: ${
-              v.status === "ok"
-                ? `✓ ${v.count} images (${v.ms}ms)`
-                : `✗ ${v.error}`
-            }`,
-        )
-        .join("\n");
-      alert("Source Test Results:\n\n" + msg);
-    }}
-    className="w-full py-2 rounded-md text-xs border border-[#30363d]
-               text-[#8b949e] hover:border-[#006A4E] hover:text-[#c9d1d9]
-               transition-colors"
-  >
-    🔍 Test Sources
-  </button>
-</div>;
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 7 — Source pills: handle 'skip' status
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-In components/SourcePills.tsx, add styling for skipped sources:
-
-```tsx
-const isSkipped = done?.error?.includes("skipped");
-
-const bg = isSkipped
-  ? "#1a1a2d"
-  : hasError
-    ? "#2d1010"
-    : isDone
-      ? "#0d2818"
-      : isActive
-        ? "#0d1f2d"
-        : "#21262d";
-
-const color = isSkipped
-  ? "#58a6ff"
-  : hasError
-    ? "#f85149"
-    : isDone
-      ? "#3fb950"
-      : isActive
-        ? "#58a6ff"
-        : "#8b949e";
-
-const icon = isSkipped
-  ? "⊘ "
-  : hasError
-    ? "✗ "
-    : isDone
-      ? "✓ "
-      : isActive
-        ? "⟳ "
-        : "";
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 8 — hooks/useScraper.ts: handle source:skip event
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Add SSE handler for the new source:skip event:
-
-```ts
-sse.addEventListener("source:skip", (e: Event) => {
-  const ev = JSON.parse((e as MessageEvent).data);
-  setState((prev) => ({
-    ...prev,
-    sourceDone: {
-      ...prev.sourceDone,
-      [ev.source]: { count: 0, error: "skipped (face mode)" },
-    },
-  }));
-});
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## VERIFY
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-1. npm run dev
-
-2. Click "🔍 Test Sources" → should show:
-   wikimedia: ✓ 3 images (1200ms)
-   openverse: ✓ 3 images (800ms)
-   (or show the real error if network is blocked)
-
-3. Enable Face-Only Mode → should auto-select only:
-   wikimedia, openverse (+ pexels/pixabay/unsplash if keys set)
-   News scrapers should be automatically deselected
-
-4. Start Scraping → logs should show:
-   prothomalo: skipped (face mode) ← ⊘ pill
-   dailystar: skipped (face mode) ← ⊘ pill
-   wikimedia: ✓ 15 images (2.3s) ← ✓ pill with count
-   openverse: ✓ 42 images (3.1s) ← ✓ pill with count
-
-5. If wikimedia/openverse still show errors, the Test Sources button
-   will reveal the actual error message (timeout, DNS, etc.)
+6. Expected output with all sources + limit 100:
+   wikimedia: ~20-50 images
+   openverse: ~50-100 images
+   bing: ~100 images
+   duckduckgo: ~50-100 images
+   google: ~20-50 images (depends on what Google blocks)
+   pexels: ~80 images (with key)
+   pixabay: ~100 images (with key)
+   unsplash: ~30 images (with key)
 
 ```
 
 ---
 
-**Key insight:** the previous code was applying `isFaceRelated()` as a second filter after the scrapers already searched for faces using face-specific queries. Wikimedia searching `"Bangladesh portrait"` already returns portrait images — filtering them again by English keywords then removes Bengali-titled results like `"Bangladeshi_four_years_old_girl_smiling_(01).jpg"` even though it's clearly a face image. Removing the double filter and auto-skipping news scrapers in face mode will fix the 0-result problem immediately.
+**Why Bing/DDG > Google for direct scraping:** Google aggressively returns empty responses or CAPTCHAs to automated requests. Bing embeds image data directly in HTML (`.iusc` elements with JSON) and has no CAPTCHA for reasonable request rates. DuckDuckGo uses Bing's backend but has a clean JSON API endpoint. Both return hundreds of images per query with proper User-Agent headers.
 ```

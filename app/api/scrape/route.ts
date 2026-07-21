@@ -10,13 +10,16 @@ import type { ImageRecord } from "@/lib/types";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// API-based scrapers that work well in face mode
+// Scrapers that work well in face mode (API + direct HTML scraping)
 const FACE_MODE_SOURCES = new Set([
   "wikimedia",
   "openverse",
   "pexels",
   "pixabay",
   "unsplash",
+  "bing",
+  "duckduckgo",
+  "google",
 ]);
 
 // News scrapers that use cheerio HTML parsing (skip in face mode)

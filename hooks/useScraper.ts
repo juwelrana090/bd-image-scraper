@@ -11,6 +11,7 @@ export interface SourceInfo {
   keyConfigured: boolean;
   disabled: boolean;
   envKey: string | null;
+  isNewsScraper: boolean;
 }
 
 export interface ScraperState {
