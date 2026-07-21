@@ -1,41 +1,51 @@
-# ── Dependencies ────────────────────────────────────────────────────────────
-node_modules/
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
-# ── Build output ─────────────────────────────────────────────────────────────
-dist/
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
 
-# ── Runtime output ───────────────────────────────────────────────────────────
-output/
+# testing
+/coverage
 
-# ── Environment ──────────────────────────────────────────────────────────────
-.env
-.env.local
-.env.*.local
+# next.js
+/.next/
+/out/
 
-# ── Logs ─────────────────────────────────────────────────────────────────────
-*.log
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+.pnpm-debug.log*
 
-# ── OS ───────────────────────────────────────────────────────────────────────
-.DS_Store
-.DS_Store?
-._*
-Thumbs.db
-ehthumbs.db
-Desktop.ini
+# env files (can opt-in for committing if needed)
+.env*
 
-# ── Editor ───────────────────────────────────────────────────────────────────
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
+# vercel
+.vercel
 
-# ── Test / Coverage ──────────────────────────────────────────────────────────
-coverage/
-.nyc_output/
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# ─────────────────────────────────────────────────────
+# Claude AI Memory System
+# Shared with team: everything in .claude/ except below
+# ─────────────────────────────────────────────────────
+.claude/settings.local.json
+.claude/tasks/eod/
 
 
 # Ignore all type of compressed files
@@ -50,3 +60,8 @@ coverage/
 *.tgz
 *.tar.xz
 *.tar.bz2
+
+# Ignore mobile/build artifacts
+*.apk
+*.aab
+*.ipa

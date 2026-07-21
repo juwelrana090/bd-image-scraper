@@ -1,501 +1,396 @@
-Now I can see **exactly** what's happening. The test proves:
+Found the issues. Looking at timestamps and logs:
 
-1. ✅ SSE server works — events are sent correctly
-2. ✅ `_sse` fix works — named event listeners register
-3. ❌ **Race condition** — `start`, `source:start` events are broadcast **synchronously** before the browser's TCP stack delivers them. By the time the browser processes them, the events have already passed
-4. ❌ **Openverse API fails** (network timeout in the environment) — returns 0 images, so stats stay 0
-
-The reliable fix: **add polling as a guaranteed fallback** alongside SSE.
+1. **News scrapers finish in `<1 second`** → modern JS-heavy sites (Prothom Alo, Daily Star etc.) don't include images in initial HTML — cheerio scraper gets empty page
+2. **Wikimedia/Openverse silently fail** — catch blocks return `[]` without logging the actual error, so it shows `0 images` with ✓ instead of showing the real error
+3. **Double filter killing results** — `faceMode` already sets `category='face'` which makes scrapers search for face images, but THEN a second `isFaceRelated()` filter removes Bengali-titled images (Wikimedia titles use underscores, Bengali characters, etc.)
 
 ---
 
 ````
-# BD Image Scraper — Fix Progress with Polling + SSE Improvements
+# BD Scraper UI — Fix Scraping Issues
 
-## Root cause confirmed by testing:
-1. SSE events (start, source:start) are broadcast synchronously inside
-   the Node.js async IIFE. They arrive at the browser AFTER the UI has
-   already set its local state. Race condition → progress stuck at 2%.
-2. Some scrapers (Openverse, news sites) may fail silently with 0 images
-   → download phase never starts → stats never update.
-3. Fix: Add /api/status polling every 1s as guaranteed progress source.
-   SSE kept only for real-time image streaming.
+## Root causes identified:
+
+1. Silent failures: Wikimedia/Openverse catch blocks do `break` without
+   logging the error → shows "0 images" with ✓ instead of showing the error
+2. Double filtering: faceMode already sets category='face' which makes
+   scrapers use face-specific queries. The additional isFaceRelated() filter
+   in route.ts then removes everything when titles are in Bengali/use underscores
+3. News scrapers useless for face mode: JS-rendered sites return 0 images
+   via cheerio. When faceMode=true they should be skipped automatically
+4. Missing test/debug endpoint: no way to verify which sources actually work
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## FIX 1 — src/server.ts — Broadcast start with small delay + add flush
+## FIX 1 — app/api/scrape/route.ts
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-### 1A. Add flush to broadcast function
-Replace the broadcast function:
+### 1A. Remove the redundant isFaceRelated post-filter
+When faceMode=true, the category is already set to 'face' which makes
+each scraper use its own face-specific search query. The post-filter
+is redundant AND harmful (breaks Bengali titles).
+
+Replace the filtered block in runScrape():
 ```ts
-function broadcast(event: Record<string, unknown>) {
-  const eventType = (event['type'] as string) || 'message';
-  const payload   = `event: ${eventType}\ndata: ${JSON.stringify(event)}\n\n`;
-  clients.forEach(c => {
-    try {
-      c.write(payload);
-      // Force flush to bypass Node.js socket write buffering
-      const socket = (c as any).socket || (c as any).req?.socket;
-      if (socket?.writable) socket.uncork?.();
-    } catch {
-      clients.delete(c);
-    }
-  });
-}
+// OLD (breaks when titles are in Bengali or contain underscores):
+// const filtered = faceMode
+//   ? imgs.filter((img) => isFaceRelated(img.title + " " + img.alt))
+//   : imgs;
+
+// NEW: Trust each scraper's own category query
+const filtered = imgs;
+allImages.push(...filtered);
+jobState.sourceDone[key] = { count: filtered.length };
 ````
 
-### 1B. Add 100ms delay before start broadcast in background async
+### 1B. Skip news scrapers when faceMode=true
 
-In POST /api/scrape, at the start of the background (async () => { ... })():
+News scrapers use cheerio on JS-rendered sites and return 0 for face images.
+Skip them automatically when faceMode is enabled.
 
-```ts
-(async () => {
-  const finalOutputDir = customOutputDir || process.env.OUTPUT_DIR || './output';
-  await fs.ensureDir(finalOutputDir);
-  const startTime = Date.now();
-
-  // Small delay so browser SSE connection processes any pending data first
-  await sleep(100);
-
-  broadcast({ type: 'start', jobId: job.jobId, sources });
-  addLog('info', `Starting scrape: ${sources.join(', ')} | category: ${category} | limit: ${parsedLimit}`);
-  // ... rest unchanged
-```
-
-### 1C. Add GET /api/status/live endpoint that returns compact status
-
-Add after GET /api/status:
+Define which scrapers work well in face mode:
 
 ```ts
-// Compact live status for polling (smaller payload)
-app.get("/api/status/live", (_req: Request, res: Response) => {
-  res.json({
-    running: job.running,
-    cancelled: job.cancelled,
-    currentSource: job.currentSource,
-    stats: job.stats,
-    scrapePhase: job.running
-      ? job.stats.total > 0
-        ? "downloading"
-        : "scraping"
-      : job.completedAt
-        ? "done"
-        : "idle",
-    log: job.log.slice(-5), // last 5 log entries only
-    imageCount: job.images.length,
-    duration: job.duration,
-  });
-});
+// API-based scrapers that actually support face image search
+const FACE_MODE_SOURCES = new Set([
+  "wikimedia",
+  "openverse",
+  "pexels",
+  "pixabay",
+  "unsplash",
+]);
+
+// News scrapers that use cheerio HTML parsing (skip in face mode)
+const NEWS_SCRAPERS = new Set([
+  "prothomalo",
+  "dailystar",
+  "bdnews24",
+  "banglatribune",
+  "jugantor",
+]);
 ```
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 2 — ui/index.html — Add polling + fix all state update logic
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-### 2A. Add to appData() data object (alongside existing properties):
-
-```js
-// Polling state
-_pollTimer:    null,   // setInterval handle (NOT reactive - use _ prefix)
-lastLogCount:  0,      // track new log entries
-```
-
-NOTE: `_pollTimer` should NOT be in the reactive data — add it as a
-property on the component after init using `this._pollTimer = null`.
-Actually the simplest approach: declare it as a module-level variable
-alongside `_sse`:
-
-```js
-// At the top of <script>, alongside let _sse = null:
-let _sse = null;
-let _pollTimer = null;
-```
-
-### 2B. Add these methods to appData():
-
-```js
-startPolling() {
-  if (_pollTimer) clearInterval(_pollTimer);
-
-  _pollTimer = setInterval(async () => {
-    try {
-      const res    = await fetch('/api/status/live');
-      if (!res.ok) return;
-      const status = await res.json();
-
-      // Always sync these from server (source of truth)
-      this.stats         = status.stats;
-      this.currentSource = status.currentSource || '';
-      this.scrapePhase   = status.scrapePhase;
-
-      // Update progress based on server state
-      if (status.scrapePhase === 'scraping') {
-        // During scraping: progress based on sources completed
-        const doneCount = Object.values(this.sourcesProgress)
-          .filter(sp => sp.done).length;
-        const totalSrcs = this.selectedSources.length || 1;
-        this.progress = Math.max(
-          this.progress,
-          Math.min(48, 2 + Math.round(doneCount / totalSrcs * 46))
-        );
-      } else if (status.scrapePhase === 'downloading') {
-        // During download: progress 50-99 based on stats
-        const done  = status.stats.downloaded + status.stats.failed + status.stats.skipped;
-        const total = Math.max(1, status.stats.total || done);
-        this.progress = Math.min(99, Math.round(50 + done / total * 49));
-      } else if (status.scrapePhase === 'done') {
-        this.progress = 100;
-      }
-
-      // Sync new log entries
-      const newEntries = status.log;
-      if (newEntries && newEntries.length > 0) {
-        const lastEntry = this.log[this.log.length - 1];
-        newEntries.forEach(entry => {
-          // Only add if not already in log (check by timestamp)
-          if (!lastEntry || entry.timestamp > lastEntry.timestamp) {
-            this.log.push(entry);
-            if (this.log.length > 50) this.log.shift();
-          }
-        });
-        // Auto-scroll log
-        this.$nextTick(() => {
-          const panel = document.getElementById('logPanel');
-          if (panel) panel.scrollTop = panel.scrollHeight;
-        });
-      }
-
-      // Stop polling when job finishes
-      if (!status.running && this.running) {
-        this.running   = false;
-        this.progress  = status.scrapePhase === 'done' ? 100 : this.progress;
-        this.stopPolling();
-        // Reload gallery when done
-        if (status.stats.downloaded > 0) {
-          setTimeout(() => this.loadGallery(), 500);
-        }
-      }
-
-    } catch (err) {
-      console.warn('Poll failed:', err);
-    }
-  }, 1_000); // poll every 1 second
-},
-
-stopPolling() {
-  if (_pollTimer) {
-    clearInterval(_pollTimer);
-    _pollTimer = null;
-  }
-},
-```
-
-### 2C. Update startScrape() — call startPolling() after successful POST:
-
-```js
-async startScrape() {
-  if (!this.selectedSources.length) {
-    alert('Select at least one source'); return;
-  }
-  if (this.running) {
-    alert('Already running — click Stop first'); return;
-  }
-
-  // Set UI state immediately
-  this.running         = true;
-  this.scrapePhase     = 'scraping';
-  this.progress        = 2;
-  this.liveImages      = [];
-  this.log             = [];
-  this.stats           = { downloaded:0, failed:0, skipped:0, total:0 };
-  this.sourcesProgress = {};
-  this.expectedTotal   = this.selectedSources.length * (parseInt(this.limit) || 100);
-
-  try {
-    const res = await fetch('/api/scrape', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({
-        sources:   this.selectedSources,
-        category:  this.faceMode ? 'face' : this.category,
-        limit:     parseInt(this.limit) || 100,
-        outputDir: this.outputDir,
-        faceMode:  this.faceMode,
-      }),
-    });
-
-    if (res.ok) {
-      // ── Start polling immediately for reliable progress updates ──────
-      this.startPolling();
-    } else {
-      const err = await res.json();
-      this.running     = false;
-      this.scrapePhase = 'idle';
-      this.progress    = 0;
-      alert(err.error || 'Failed to start scrape');
-    }
-  } catch {
-    this.running     = false;
-    this.scrapePhase = 'idle';
-    this.progress    = 0;
-    alert('Network error — is the server running?');
-  }
-},
-```
-
-### 2D. Update stopScrape() — stop polling:
-
-```js
-async stopScrape() {
-  this.stopPolling();
-  await fetch('/api/scrape', { method: 'DELETE' });
-  await fetch('/api/reset',  { method: 'POST' });
-  this.running       = false;
-  this.scrapePhase   = 'idle';
-  this.currentSource = '';
-},
-```
-
-### 2E. Update SSE 'complete' handler — stop polling:
-
-```js
-_sse.addEventListener("complete", (e) => {
-  const ev = JSON.parse(e.data);
-  this.stats = ev.stats;
-  this.progress = 100;
-  this.running = false;
-  this.scrapePhase = "done";
-  this.currentSource = "";
-  this.stopPolling();
-  if (ev.stats.downloaded > 0) {
-    setTimeout(() => this.loadGallery(), 1000);
-  }
-});
-```
-
-### 2F. Fix source pills — show only selected sources with correct status:
-
-Replace the source pills template with:
-
-```html
-<div
-  x-show="running || scrapePhase === 'done'"
-  style="display:flex; flex-wrap:wrap; gap:6px; margin-top:12px"
->
-  <template x-for="src in selectedSources" :key="src">
-    <div
-      :style="`
-        padding: 4px 10px;
-        border-radius: 12px;
-        font-size: 11px;
-        font-weight: 500;
-        border: 1px solid var(--border);
-        background: ${
-          sourcesProgress[src]?.error ? '#2d1010' :
-          sourcesProgress[src]?.done  ? '#0d2818' :
-          src === currentSource       ? '#0d1f2d' :
-                                        'var(--surface2)'
-        };
-        color: ${
-          sourcesProgress[src]?.error ? 'var(--error)' :
-          sourcesProgress[src]?.done  ? 'var(--success)' :
-          src === currentSource       ? 'var(--info)' :
-                                        'var(--muted)'
-        };
-        transition: all 0.3s ease;
-      `"
-    >
-      <span
-        x-show="src === currentSource && !sourcesProgress[src]?.done"
-        style="margin-right:3px"
-        >⟳</span
-      >
-      <span
-        x-show="sourcesProgress[src]?.done && !sourcesProgress[src]?.error"
-        style="margin-right:3px"
-        >✓</span
-      >
-      <span x-show="sourcesProgress[src]?.error" style="margin-right:3px"
-        >✗</span
-      >
-      <span x-text="src"></span>
-      <span
-        x-show="sourcesProgress[src]?.collected > 0"
-        x-text="' ' + (sourcesProgress[src]?.collected || 0)"
-        style="opacity:0.7"
-      ></span>
-    </div>
-  </template>
-</div>
-```
-
-Also update `sourcesProgress` when `source:done` SSE fires AND when polling detects source changes:
-
-In the `source:done` SSE handler, add:
-
-```js
-_sse.addEventListener("source:done", (e) => {
-  const ev = JSON.parse(e.data);
-  this.sourcesProgress[ev.source] = {
-    ...(this.sourcesProgress[ev.source] || {}),
-    collected: ev.count,
-    done: true,
-  };
-  // Force object update for Alpine reactivity
-  this.sourcesProgress = { ...this.sourcesProgress };
-});
-```
-
-And in `source:error` handler:
-
-```js
-_sse.addEventListener("source:error", (e) => {
-  const ev = JSON.parse(e.data);
-  this.sourcesProgress[ev.source] = {
-    ...(this.sourcesProgress[ev.source] || {}),
-    error: ev.error,
-    done: true,
-  };
-  this.sourcesProgress = { ...this.sourcesProgress };
-});
-```
-
-And in `source:start` handler — also initialize the pill:
-
-```js
-_sse.addEventListener("source:start", (e) => {
-  const ev = JSON.parse(e.data);
-  this.currentSource = ev.source;
-  this.sourcesProgress = {
-    ...this.sourcesProgress,
-    [ev.source]: { collected: 0, done: false, error: null },
-  };
-});
-```
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 3 — Fix Openverse failing silently (network timeout)
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-In src/OpenverseScraper.ts, improve error handling to log WHY it fails:
+In the source loop, skip news scrapers when faceMode:
 
 ```ts
-try {
-  res = await axios.get<OpenverseResponse>(
-    "https://api.openverse.org/v1/images/",
-    {
-      params: {
-        q: query,
-        page_size: pageSize,
-        page,
-        license_type: "all",
-        mature: "false",
-      },
-      headers: { "User-Agent": "BDImageScraper/1.0" },
-      timeout: 20_000,
-    },
-  );
+for (let i = 0; i < sources.length; i++) {
+  if (jobState.cancelled) break;
+
+  const key = sources[i]!;
+
+  // Skip news scrapers in face mode — they use HTML parsing and
+  // return 0 results for face-specific category queries
+  if (faceMode && NEWS_SCRAPERS.has(key)) {
+    jobState.sourceDone[key] = { count: 0, error: 'skipped (face mode uses API sources only)' };
+    broadcast({ type: 'source:skip', source: key });
+    addLog('warn', `${key}: skipped (face mode — use Wikimedia/Openverse/Pixabay instead)`);
+    continue;
+  }
+
+  // ... rest of loop unchanged
+```
+
+### 1C. Add elapsed time logging per source
+
+```ts
+const srcStart = Date.now();
+// ... after getImageUrls:
+const elapsed = ((Date.now() - srcStart) / 1000).toFixed(1);
+addLog("success", `${key}: ${filtered.length} images found (${elapsed}s)`);
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## FIX 2 — lib/scrapers/WikimediaScraper.ts
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Replace the silent catch block with proper error logging:
+
+```ts
 } catch (err) {
   const msg = err instanceof Error ? err.message : String(err);
-  console.log(`[Openverse] page ${page} failed: ${msg}`);
+  console.error(`[Wikimedia] page ${page} failed: ${msg}`);
+  // Re-throw so the caller's try/catch can handle and log it properly
+  if (images.length === 0) throw new Error(`Wikimedia API failed: ${msg}`);
+  break; // If we already have some images, keep them
+}
+```
+
+Also reduce the minimum quality filters to get more results:
+
+```ts
+// OLD:
+// if (info.width < 250) continue;
+// if (info.size  < 8_000) continue;
+
+// NEW — more permissive:
+if (info.width < 100) continue; // only skip very tiny images
+if (info.size < 2_000) continue; // only skip < 2KB (trackers)
+```
+
+Also add more face-specific search queries to categories:
+
+```ts
+private readonly _categories: Record<string, string> = {
+  people:      'bangladeshi people',
+  women:       'bangladeshi women',
+  rural:       'rural Bangladesh',
+  dhaka:       'Dhaka Bangladesh people',
+  festival:    'Bangladesh festival',
+  traditional: 'Bangladesh traditional',
+  workers:     'Bangladesh workers',
+  portrait:    'Bangladesh portrait',
+  face:        'Bangladesh portrait',          // simpler query = more results
+  headshot:    'bangladesh person portrait',
+  nid:         'bangladeshi portrait photo',
+  children:    'bangladesh children',
+};
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## FIX 3 — lib/scrapers/OpenverseScraper.ts
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Replace silent catch with proper error:
+
+```ts
+} catch (err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(`[Openverse] page ${page} failed: ${msg}`);
+  if (images.length === 0) throw new Error(`Openverse API failed: ${msg}`);
   break;
 }
 ```
 
-Same pattern for WikimediaScraper and PixabayScraper — show the actual
-error message, not just "request failed, stopping".
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-## FIX 4 — Add face-specific search queries to news scrapers
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-News scrapers (ProthomAlo, DailyStar, BDNews24, BanglaTribune, Jugantor)
-only have HTML category paths. When faceMode=true and category='face',
-they fallback to 'bangladesh' and return mostly landscape/building images.
-
-Fix: Add a 'face' category to all 5 news scrapers that maps to their
-'entertainment' or 'people-related' section (closest to portraits):
-
-In ProthomAloScraper.\_categories add:
+Simplify the face category query:
 
 ```ts
-face:     '/entertainment',
-headshot: '/entertainment',
-portrait: '/entertainment',
-nid:      '/bangladesh',
-```
-
-In DailyStarScraper.\_categories add:
-
-```ts
-face:     '/arts-entertainment',
-headshot: '/arts-entertainment',
-portrait: '/arts-entertainment',
-nid:      '/bangladesh',
-```
-
-In BDNews24Scraper.\_categories add:
-
-```ts
-face:     '/entertainment',
-headshot: '/entertainment',
-portrait: '/entertainment',
-nid:      '/bangladesh',
-```
-
-In BanglaTribuneScraper.\_categories add:
-
-```ts
-face:        '/entertainment',
-headshot:    '/entertainment',
-portrait:    '/entertainment',
-nid:         '/country',
-```
-
-In JugantorScraper.\_categories add:
-
-```ts
-face:     '/entertainment',
-headshot: '/entertainment',
-portrait: '/entertainment',
-nid:      '/country-news',
+face:     'bangladeshi portrait',         // shorter = more results
+headshot: 'bangladesh person',
+nid:      'bangladeshi identity',
 ```
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-## BUILD & VERIFY
+## FIX 4 — app/api/test/route.ts (new file)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-1. npm run build → 0 errors
+Create `app/api/test/route.ts` to diagnose which sources work:
 
-2. node dist/server.js
+```ts
+import { NextResponse } from "next/server";
+import { createScraper, scraperRegistry } from "@/lib/scrapers";
 
-3. Open http://localhost:4000 → Open DevTools → Network tab
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-4. Click Start Scraping with wikimedia + openverse selected
+export async function GET() {
+  const results: Record<
+    string,
+    {
+      status: "ok" | "error" | "skip";
+      count?: number;
+      error?: string;
+      ms?: number;
+    }
+  > = {};
 
-5. Verify in Network tab:
-   - /api/events → EventStream → events arriving
-   - /api/status/live → polling every 1s → JSON changing
+  // Test only free API sources (skip news scrapers and key-required)
+  const testSources = ["wikimedia", "openverse"];
 
-6. Verify in UI:
-   - Progress bar moves every second (from polling)
-   - Log panel fills with messages
-   - Source pills update: ⟳ on active, ✓ when done
-   - Stats cards update: Downloaded/Total numbers change
-   - Images appear in grid when download phase starts
+  for (const key of testSources) {
+    const start = Date.now();
+    try {
+      const scraper = createScraper(key);
+      const imgs = await scraper.getImageUrls({
+        category: "people",
+        limit: 3, // just 3 to test quickly
+      });
+      results[key] = {
+        status: "ok",
+        count: imgs.length,
+        ms: Date.now() - start,
+      };
+    } catch (err) {
+      results[key] = {
+        status: "error",
+        error: err instanceof Error ? err.message : String(err),
+        ms: Date.now() - start,
+      };
+    }
+  }
 
-7. Test face mode:
-   Select only wikimedia + openverse, enable Face Mode, limit=20
-   Progress should move → images should appear (wikimedia returns portraits)
+  return NextResponse.json(results);
+}
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## FIX 5 — app/page.tsx — Auto-deselect news scrapers in face mode
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+When user enables Face Mode, automatically deselect news scrapers
+and select only API-based scrapers. Add this to the faceMode toggle:
+
+In the Face Mode checkbox `onChange` handler:
+
+```tsx
+onChange={e => {
+  const checked = e.target.checked;
+  if (checked) {
+    // Face mode: only select API-based scrapers that work
+    const faceModeSources = ['wikimedia', 'openverse', 'pexels', 'pixabay', 'unsplash'];
+    const available = sources
+      .filter(s => faceModeSources.includes(s.key) && (!s.requiresKey || s.keyConfigured))
+      .map(s => s.key);
+    update({ faceMode: true, selectedSources: available });
+  } else {
+    // Normal mode: restore all free sources
+    const freeSources = sources
+      .filter(s => !s.disabled && (!s.requiresKey || s.keyConfigured))
+      .map(s => s.key);
+    update({ faceMode: false, selectedSources: freeSources });
+  }
+}}
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## FIX 6 — Add "Test Sources" button to UI
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Add a Test button in the sidebar below the sources list.
+When clicked, calls /api/test and shows results in a small modal.
+
+Add to app/page.tsx sidebar section:
+
+```tsx
+{
+  /* Test button */
+}
+<div>
+  <button
+    onClick={async () => {
+      const res = await fetch("/api/test");
+      const data = await res.json();
+      const msg = Object.entries(data)
+        .map(
+          ([k, v]: [string, any]) =>
+            `${k}: ${
+              v.status === "ok"
+                ? `✓ ${v.count} images (${v.ms}ms)`
+                : `✗ ${v.error}`
+            }`,
+        )
+        .join("\n");
+      alert("Source Test Results:\n\n" + msg);
+    }}
+    className="w-full py-2 rounded-md text-xs border border-[#30363d]
+               text-[#8b949e] hover:border-[#006A4E] hover:text-[#c9d1d9]
+               transition-colors"
+  >
+    🔍 Test Sources
+  </button>
+</div>;
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## FIX 7 — Source pills: handle 'skip' status
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+In components/SourcePills.tsx, add styling for skipped sources:
+
+```tsx
+const isSkipped = done?.error?.includes("skipped");
+
+const bg = isSkipped
+  ? "#1a1a2d"
+  : hasError
+    ? "#2d1010"
+    : isDone
+      ? "#0d2818"
+      : isActive
+        ? "#0d1f2d"
+        : "#21262d";
+
+const color = isSkipped
+  ? "#58a6ff"
+  : hasError
+    ? "#f85149"
+    : isDone
+      ? "#3fb950"
+      : isActive
+        ? "#58a6ff"
+        : "#8b949e";
+
+const icon = isSkipped
+  ? "⊘ "
+  : hasError
+    ? "✗ "
+    : isDone
+      ? "✓ "
+      : isActive
+        ? "⟳ "
+        : "";
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## FIX 8 — hooks/useScraper.ts: handle source:skip event
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Add SSE handler for the new source:skip event:
+
+```ts
+sse.addEventListener("source:skip", (e: Event) => {
+  const ev = JSON.parse((e as MessageEvent).data);
+  setState((prev) => ({
+    ...prev,
+    sourceDone: {
+      ...prev.sourceDone,
+      [ev.source]: { count: 0, error: "skipped (face mode)" },
+    },
+  }));
+});
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## VERIFY
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. npm run dev
+
+2. Click "🔍 Test Sources" → should show:
+   wikimedia: ✓ 3 images (1200ms)
+   openverse: ✓ 3 images (800ms)
+   (or show the real error if network is blocked)
+
+3. Enable Face-Only Mode → should auto-select only:
+   wikimedia, openverse (+ pexels/pixabay/unsplash if keys set)
+   News scrapers should be automatically deselected
+
+4. Start Scraping → logs should show:
+   prothomalo: skipped (face mode) ← ⊘ pill
+   dailystar: skipped (face mode) ← ⊘ pill
+   wikimedia: ✓ 15 images (2.3s) ← ✓ pill with count
+   openverse: ✓ 42 images (3.1s) ← ✓ pill with count
+
+5. If wikimedia/openverse still show errors, the Test Sources button
+   will reveal the actual error message (timeout, DNS, etc.)
 
 ```
 
+---
+
+**Key insight:** the previous code was applying `isFaceRelated()` as a second filter after the scrapers already searched for faces using face-specific queries. Wikimedia searching `"Bangladesh portrait"` already returns portrait images — filtering them again by English keywords then removes Bengali-titled results like `"Bangladeshi_four_years_old_girl_smiling_(01).jpg"` even though it's clearly a face image. Removing the double filter and auto-skipping news scrapers in face mode will fix the 0-result problem immediately.
 ```
