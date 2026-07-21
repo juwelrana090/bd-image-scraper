@@ -14,6 +14,10 @@ export class BanglaTribuneScraper extends BaseScraper {
     technology:    '/technology',
     international: '/world',
     education:     '/education',
+    face:          '/entertainment',
+    headshot:       '/entertainment',
+    portrait:       '/entertainment',
+    nid:            '/country',
   };
 
   constructor() {

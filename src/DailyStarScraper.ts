@@ -16,6 +16,10 @@ export class DailyStarScraper extends BaseScraper {
     technology:    '/news/tech-startup',
     youth:         '/youth',
     opinion:       '/opinion',
+    face:          '/arts-entertainment',
+    headshot:       '/arts-entertainment',
+    portrait:       '/arts-entertainment',
+    nid:            '/bangladesh',
   };
 
   constructor() {

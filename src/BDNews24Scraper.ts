@@ -14,6 +14,10 @@ export class BDNews24Scraper extends BaseScraper {
     technology:    '/technology',
     lifestyle:     '/lifestyle',
     health:        '/health',
+    face:          '/entertainment',
+    headshot:       '/entertainment',
+    portrait:       '/entertainment',
+    nid:            '/bangladesh',
   };
 
   constructor() {

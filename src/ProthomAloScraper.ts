@@ -16,6 +16,10 @@ export class ProthomAloScraper extends BaseScraper {
     economy:       '/economy',
     education:     '/education',
     opinion:       '/opinion',
+    face:          '/entertainment',
+    headshot:       '/entertainment',
+    portrait:       '/entertainment',
+    nid:            '/bangladesh',
   };
 
   constructor() {

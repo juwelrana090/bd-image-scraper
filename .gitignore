@@ -36,3 +36,17 @@ Desktop.ini
 # ── Test / Coverage ──────────────────────────────────────────────────────────
 coverage/
 .nyc_output/
+
+
+# Ignore all type of compressed files
+*.zip
+*.tar.gz
+*.tar
+*.rar
+*.7z
+*.gz
+*.bz2
+*.xz
+*.tgz
+*.tar.xz
+*.tar.bz2

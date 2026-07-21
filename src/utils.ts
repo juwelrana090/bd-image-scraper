@@ -46,3 +46,38 @@ export const formatBytes = (bytes: number): string => {
   if (bytes < 1_048_576) return `${(bytes / 1_024).toFixed(1)} KB`;
   return `${(bytes / 1_048_576).toFixed(1)} MB`;
 };
+
+/**
+ * Face-related keywords for detecting face/portrait images
+ */
+const FACE_KEYWORDS = [
+  "portrait",
+  "face",
+  "headshot",
+  "closeup",
+  "close-up",
+  "person",
+  "people",
+  "woman",
+  "man",
+  "girl",
+  "boy",
+  "individual",
+  "identity",
+  "bangladeshi",
+  "bangladesh",
+  "human",
+  "smile",
+  "profile",
+  "selfie",
+  "nid"
+];
+
+/**
+ * Check if text contains face-related keywords
+ * Used for face-only mode filtering
+ */
+export function isFaceRelated(text: string): boolean {
+  const lower = text.toLowerCase();
+  return FACE_KEYWORDS.some((kw) => lower.includes(kw));
+}

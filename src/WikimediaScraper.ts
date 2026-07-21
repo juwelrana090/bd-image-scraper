@@ -38,6 +38,10 @@ export class WikimediaScraper extends BaseScraper {
     festival:    'Bangladesh festival celebration',
     traditional: 'Bangladesh traditional dress',
     workers:     'Bangladesh workers',
+    portrait:    'bangladesh portrait',
+    face:        'bangladeshi portrait face person',
+    headshot:    'Bangladesh portrait face individual',
+    nid:         'Bangladeshi identity portrait',
     children:    'children Bangladesh',
   };
 
@@ -50,72 +54,64 @@ export class WikimediaScraper extends BaseScraper {
   }
 
   async getImageUrls({ category, limit }: ScrapeOptions): Promise<ImageRecord[]> {
-    const query = this._categories[category] ?? this._categories['people']!;
+    const query     = this._categories[category] ?? this._categories['people']!;
     const images: ImageRecord[] = [];
-    const seen = new Set<string>();
-
-    let offset = 0;
+    const seen      = new Set<string>();
+    let   gsroffset = 0;
+    let   page      = 1;
 
     while (images.length < limit) {
-      const remaining = limit - images.length;
-
-      const res = await axios.get<WikiResponse>(WIKI_API_URL, {
-        headers: {
-          'User-Agent': 'BDImageScraper/2.0.0 (https://github.com/yourusername/bd-image-scraper; contact@yourdomain.com) - Educational/Personal use only',
-        },
-        params: {
-          action: 'query',
-          generator: 'search',
-          gsrsearch: query,
-          gsrnamespace: 6, // File: namespace
-          gsrlimit: Math.min(50, remaining),
-          gsroffset: offset,
-          prop: 'imageinfo',
-          iiprop: 'url|dimensions|size',
-          iiurlwidth: 800,
-          format: 'json',
-          origin: '*',
-        },
-      });
+      let res;
+      try {
+        res = await axios.get<WikiResponse>('https://commons.wikimedia.org/w/api.php', {
+          params: {
+            action: 'query', generator: 'search',
+            gsrsearch: query, gsrnamespace: 6,
+            gsrlimit: Math.min(20, limit - images.length + 5),
+            gsroffset,
+            prop: 'imageinfo', iiprop: 'url|dimensions|size',
+            iiurlwidth: 800, format: 'json', origin: '*',
+          },
+          timeout: 20_000,
+        });
+      } catch {
+        break;
+      }
 
       const pages = res.data.query?.pages ?? {};
+      const vals  = Object.values(pages);
+      console.log(`[Wikimedia] page ${page} (offset ${gsroffset}) → ${vals.length} results`);
 
-      for (const page of Object.values(pages)) {
+      if (vals.length === 0) break;
+
+      for (const wp of vals) {
         if (images.length >= limit) break;
-
-        const info = page.imageinfo?.[0];
-        if (!info) continue;
-
-        // Apply filtering rules
-        if (info.width < 300) continue;
-        if (info.size < 10_000) continue; // 10 KB minimum
+        const info = wp.imageinfo?.[0];
+        if (!info?.url)            continue;
+        if (info.width  < 250)     continue;
+        if (info.size   < 8_000)   continue;
         if (!/\.(jpe?g|png)$/i.test(info.url)) continue;
-        if (seen.has(info.url)) continue;
-
+        if (seen.has(info.url))    continue;
         seen.add(info.url);
-
-        // Extract title from page title (remove "File:" prefix)
-        const title = page.title.replace(/^File:/, '').replace(/\.(jpg|jpeg|png)$/i, '');
-
         images.push({
-          url: info.url,
-          alt: title,
-          title,
-          source: this.name,
+          url:       info.url,
+          alt:       wp.title.replace('File:', ''),
+          title:     wp.title.replace('File:', ''),
+          source:    this.name,
           category,
-          pageUrl: `https://commons.wikimedia.org/wiki/${encodeURIComponent(page.title)}`,
+          pageUrl:   `https://commons.wikimedia.org/wiki/${encodeURIComponent(wp.title)}`,
           scrapedAt: new Date().toISOString(),
         });
       }
 
-      // Check if we should continue pagination
-      const continueOffset = res.data.continue?.gsroffset;
-      if (!continueOffset) break;
-
-      offset = continueOffset;
-      if (images.length < limit) await sleep(200);
+      const next = res.data.continue?.gsroffset;
+      if (next === undefined || images.length >= limit) break;
+      gsroffset = next;
+      page++;
+      await sleep(600);
     }
 
+    console.log(`[Wikimedia] DONE — collected ${images.length} images`);
     return images;
   }
 }

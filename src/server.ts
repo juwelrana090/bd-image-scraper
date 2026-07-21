@@ -5,7 +5,7 @@ import path from 'path';
 import fs from 'fs-extra';
 import { scraperRegistry, createScraper } from './index';
 import { Downloader } from './Downloader';
-import { sleep } from './utils';
+import { sleep, isFaceRelated } from './utils';
 import type { ImageRecord, DownloadStats } from './types';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -51,12 +51,15 @@ const clients = new Set<SseClient>();
 // ─── SSE Helpers ───────────────────────────────────────────────────────────────
 
 function broadcast(event: Record<string, unknown>) {
-  const data = `data: ${JSON.stringify(event)}\n\n`;
+  const eventType = (event['type'] as string) || 'message';
+  const payload   = `event: ${eventType}\ndata: ${JSON.stringify(event)}\n\n`;
   clients.forEach(c => {
     try {
-      c.write(data);
-    } catch (err) {
-      // Client disconnected, remove them
+      c.write(payload);
+      // Force flush to bypass Node.js socket write buffering
+      const socket = (c as any).socket || (c as any).req?.socket;
+      if (socket?.writable) socket.uncork?.();
+    } catch {
       clients.delete(c);
     }
   });
@@ -97,19 +100,22 @@ app.use('/output', express.static(outputDir));
 
 // Get all sources with configuration status
 app.get('/api/sources', (req: Request, res: Response) => {
+  // Mark google as permanently disabled regardless of key presence
   const sources = Object.entries(scraperRegistry).map(([key, ScraperConstructor]) => {
     const scraper = new ScraperConstructor();
-    const envKey = SOURCE_ENV_KEYS[key] || null;
+    const envKey = SOURCE_ENV_KEYS[key] ?? null;
     const requiresKey = envKey !== null;
     const keyConfigured = requiresKey ? !!process.env[envKey] : true;
+    const disabled = key === "google"; // always throws, hide from auto-select
 
     return {
       key,
       name: scraper.name,
       categories: Object.keys(scraper.categories),
       requiresKey,
-      keyConfigured,
+      keyConfigured: disabled ? false : keyConfigured,
       envKey,
+      disabled,
     };
   });
 
@@ -121,9 +127,29 @@ app.get('/api/status', (req: Request, res: Response) => {
   res.json(job);
 });
 
+// Compact live status for polling (smaller payload)
+app.get("/api/status/live", (_req: Request, res: Response) => {
+  res.json({
+    running: job.running,
+    cancelled: job.cancelled,
+    currentSource: job.currentSource,
+    stats: job.stats,
+    scrapePhase: job.running
+      ? job.stats.total > 0
+        ? "downloading"
+        : "scraping"
+      : job.completedAt
+        ? "done"
+        : "idle",
+    log: job.log.slice(-5), // last 5 log entries only
+    imageCount: job.images.length,
+    duration: job.duration,
+  });
+});
+
 // Start a new scrape job
 app.post('/api/scrape', (req: Request, res: Response) => {
-  const { sources, category, limit, outputDir: customOutputDir } = req.body;
+  const { sources, category, limit, outputDir: customOutputDir, faceMode } = req.body;
 
   // Validation
   if (job.running) {
@@ -141,8 +167,10 @@ app.post('/api/scrape', (req: Request, res: Response) => {
     return;
   }
 
-  if (!limit || typeof limit !== 'number' || limit <= 0) {
-    res.status(400).json({ error: 'Limit must be a positive number' });
+  // Accept both number and string (Alpine input returns string)
+  const parsedLimit = typeof limit === "number" ? limit : parseInt(limit as string, 10);
+  if (!parsedLimit || isNaN(parsedLimit) || parsedLimit <= 0) {
+    res.status(400).json({ error: "Limit must be a positive number" });
     return;
   }
 
@@ -168,12 +196,15 @@ app.post('/api/scrape', (req: Request, res: Response) => {
     await fs.ensureDir(finalOutputDir);
     const startTime = Date.now();
 
+    // Small delay so browser SSE connection processes any pending data first
+    await sleep(100);
+
     broadcast({
       type: 'start',
       jobId: job.jobId,
       sources,
     });
-    addLog('info', `Starting scrape: ${sources.join(', ')} | category: ${category} | limit: ${limit}`);
+    addLog('info', `Starting scrape: ${sources.join(', ')} | category: ${category} | limit: ${parsedLimit}`);
 
     const allImages: ImageRecord[] = [];
 
@@ -186,10 +217,44 @@ app.post('/api/scrape', (req: Request, res: Response) => {
 
       try {
         const scraper = createScraper(key);
-        const imgs = await scraper.getImageUrls({ category, limit });
-        allImages.push(...imgs);
-        broadcast({ type: 'source:done', source: key, count: imgs.length });
-        addLog('success', `${key}: found ${imgs.length} images`);
+
+        // Progress tracking during URL collection
+        let scrapeProgress = 0;
+        const progressInterval = setInterval(() => {
+          if (scrapeProgress > 0) {
+            broadcast({
+              type: "source:progress",
+              source: key,
+              collected: scrapeProgress,
+              limit: parsedLimit,
+            });
+          }
+        }, 3_000);
+
+        try {
+          const imgs = await scraper.getImageUrls({ category, limit: parsedLimit });
+          scrapeProgress = imgs.length;
+          clearInterval(progressInterval);
+
+          // Apply face filtering if faceMode is enabled
+          const filteredImgs = faceMode
+            ? imgs.filter((img) => isFaceRelated(img.title + " " + img.alt))
+            : imgs;
+          allImages.push(...filteredImgs);
+
+          if (faceMode) {
+            addLog(
+              "info",
+              `${key}: ${imgs.length} found → ${filteredImgs.length} face-related after filter`,
+            );
+          }
+
+          broadcast({ type: 'source:done', source: key, count: filteredImgs.length });
+          addLog('success', `${key}: found ${filteredImgs.length} images`);
+        } catch (err) {
+          clearInterval(progressInterval);
+          throw err; // Re-throw to be caught by outer catch
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         broadcast({ type: 'source:error', source: key, error: msg });
@@ -252,6 +317,15 @@ app.delete('/api/scrape', (req: Request, res: Response) => {
   }
 });
 
+// Reset job state
+app.post('/api/reset', (_req: Request, res: Response) => {
+  job.running = false;
+  job.cancelled = true;
+  job.currentSource = null;
+  broadcast({ type: 'reset' });
+  res.json({ reset: true });
+});
+
 // SSE endpoint for real-time updates
 app.get('/api/events', (req: Request, res: Response) => {
   res.set({
@@ -265,7 +339,7 @@ app.get('/api/events', (req: Request, res: Response) => {
   clients.add(res);
 
   // Send current state immediately on connect
-  res.write(`data: ${JSON.stringify({ type: 'connected', state: job })}\n\n`);
+  res.write(`event: connected\ndata: ${JSON.stringify({ type: 'connected', state: job })}\n\n`);
 
   // Heartbeat every 20s
   const heartbeat = setInterval(() => {

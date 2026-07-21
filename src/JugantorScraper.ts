@@ -15,6 +15,10 @@ export class JugantorScraper extends BaseScraper {
     technology:    '/it',
     international: '/international',
     islam:         '/islam-life',
+    face:          '/entertainment',
+    headshot:       '/entertainment',
+    portrait:       '/entertainment',
+    nid:            '/country-news',
   };
 
   constructor() {

@@ -32,6 +32,7 @@ export class PixabayScraper extends BaseScraper {
     portrait: "bangladesh portrait",
     face: "bangladeshi portrait face",
     headshot: "bangladesh man woman face closeup",
+    nid: "bangladeshi person id photo",
     nid_style: "bangladeshi person id photo",
   };
 
@@ -43,59 +44,50 @@ export class PixabayScraper extends BaseScraper {
     return this._categories;
   }
 
-  async getImageUrls({
-    category,
-    limit,
-  }: ScrapeOptions): Promise<ImageRecord[]> {
-    const apiKey = process.env["PIXABAY_API_KEY"];
-    if (!apiKey)
-      throw new Error(
-        "Pixabay requires PIXABAY_API_KEY in .env\n" +
-          "→ Free (no credit card): https://pixabay.com/api/docs/",
-      );
+  async getImageUrls({ category, limit }: ScrapeOptions): Promise<ImageRecord[]> {
+    const apiKey = process.env['PIXABAY_API_KEY'];
+    if (!apiKey) throw new Error('Pixabay requires PIXABAY_API_KEY in .env');
 
-    const query = this._categories[category] ?? this._categories["people"]!;
+    const query   = this._categories[category] ?? this._categories['people']!;
     const images: ImageRecord[] = [];
-    const seen = new Set<string>();
-    let page = 1;
+    const seen    = new Set<string>();
+    let   page    = 1;
 
     while (images.length < limit) {
-      const res = await axios.get<PixabayResponse>("https://pixabay.com/api/", {
-        params: {
-          key: apiKey,
-          q: query,
-          image_type: "photo",
-          per_page: Math.min(200, limit - images.length),
-          page,
-          safesearch: "true",
-        },
-      });
+      const perPage = Math.min(200, Math.max(3, limit - images.length));
+      let res;
+      try {
+        res = await axios.get<PixabayResponse>('https://pixabay.com/api/', {
+          params: { key: apiKey, q: query, image_type: 'photo',
+                    per_page: perPage, page, safesearch: 'true' },
+          timeout: 20_000,
+        });
+      } catch { break; }
 
       const hits = res.data.hits ?? [];
+      console.log(`[Pixabay] page ${page} → ${hits.length} hits (total: ${res.data.totalHits})`);
       if (hits.length === 0) break;
 
       for (const hit of hits) {
         if (images.length >= limit) break;
         const url = hit.largeImageURL || hit.webformatURL;
         if (!url || seen.has(url)) continue;
-
         seen.add(url);
         images.push({
-          url,
-          alt: hit.tags,
-          title: hit.tags,
-          source: this.name,
-          category,
+          url, alt: hit.tags, title: hit.tags,
+          source: this.name, category,
           pageUrl: hit.pageURL,
           scrapedAt: new Date().toISOString(),
         });
       }
 
-      if (hits.length < 200) break;
+      const fetched = page * perPage;
+      if (images.length >= limit || fetched >= res.data.totalHits || hits.length < 3) break;
       page++;
-      if (images.length < limit) await sleep(300);
+      await sleep(300);
     }
 
+    console.log(`[Pixabay] DONE — collected ${images.length} images`);
     return images;
   }
 }
